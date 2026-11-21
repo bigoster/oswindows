@@ -226,6 +226,30 @@ function app.create(win, opts, ctx)
         win.dirty = true
     end
 
+    --- Set the canvas as the desktop wallpaper: save it as CWP (or keep
+    --- the file it already has), then change the setting and apply it.
+    local function setAsWallpaper()
+        local path = self.path
+        if not path or not (path:match("%.cwp$") or path:match("%.nfp$")) then
+            path = "/paint-wallpaper.cwp"
+        end
+        saveTo(path, path:match("%.nfp$") ~= nil)
+        if self.path ~= path then return end
+        state.settings.wallpaper = "picture"
+        state.settings.wallpaperPath = path
+        if state.save then state.save() end
+        if state.applySettings then state.applySettings() end
+        self.status = "Wallpaper set"
+        if ctx.notify then
+            ctx.notify.push {
+                title = "Wallpaper",
+                message = "Paint canvas is now the desktop wallpaper.",
+                icon = "paint",
+            }
+        end
+        win.dirty = true
+    end
+
     local function saveAs()
         dialogs.open(win, {
             type = "prompt",
@@ -321,6 +345,7 @@ function app.create(win, opts, ctx)
             new = { 4, 3, 34, BTN_H },
             open = { 41, 3, 40, BTN_H },
             save = { 84, 3, 40, BTN_H },
+            wall = { 128, 3, 40, BTN_H },
         }
     end
 
@@ -358,6 +383,8 @@ function app.create(win, opts, ctx)
             { state = self.hover == "open" and "hover" or nil })
         widgets.button(dc, fr.save[1], fr.save[2], fr.save[3], fr.save[4], "Save",
             { state = self.hover == "save" and "hover" or nil })
+        widgets.button(dc, fr.wall[1], fr.wall[2], fr.wall[3], fr.wall[4], "Wall",
+            { state = self.hover == "wall" and "hover" or nil })
         self.rects.file = fr
 
         local x = 4
@@ -467,6 +494,9 @@ function app.create(win, opts, ctx)
             elseif hot(x, y, fr.save) then
                 save()
                 return true
+            elseif hot(x, y, fr.wall) then
+                setAsWallpaper()
+                return true
             end
             for _, r in ipairs(self.rects.tools or {}) do
                 if hot(x, y, r) then
@@ -524,7 +554,8 @@ function app.create(win, opts, ctx)
         local fr = self.rects.file or fileRects()
         if hot(x, y, fr.new) then newHover = "new"
         elseif hot(x, y, fr.open) then newHover = "open"
-        elseif hot(x, y, fr.save) then newHover = "save" end
+        elseif hot(x, y, fr.save) then newHover = "save"
+        elseif hot(x, y, fr.wall) then newHover = "wall" end
         if not newHover then
             for _, r in ipairs(self.rects.tools or {}) do
                 if hot(x, y, r) then newHover = r[5] end

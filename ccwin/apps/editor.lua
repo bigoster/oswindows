@@ -7,7 +7,7 @@ app.icon = "editor"
 app.defaultSize = { 280, 190 }
 
 local theme, widgets, dialogs, C, storage
-local state
+local state, clipboard
 
 local GUTTER = 26
 local STATUS_H = 14
@@ -24,6 +24,7 @@ function app.create(win, opts, ctx)
     C = theme.C
     state = ctx.state
     storage = ctx.storage
+    clipboard = ctx.clipboard
 
     local self = {
         path = opts and opts.path or nil,
@@ -37,6 +38,7 @@ function app.create(win, opts, ctx)
         rects = {},
         status = "",
     }
+    local undoStack, redoStack = {}, {}
 
     -------------------------------------------------------------------
     -- file handling
@@ -94,6 +96,7 @@ function app.create(win, opts, ctx)
         self.row, self.col, self.top, self.left = 1, 1, 1, 0
         self.modified = false
         self.status = ""
+        undoStack, redoStack = {}, {}
         title()
         win.dirty = true
         return true
@@ -229,7 +232,147 @@ function app.create(win, opts, ctx)
     -- editing
     -------------------------------------------------------------------
 
+    local function snapshot()
+        local lines = {}
+        for i, line in ipairs(self.lines) do lines[i] = line end
+        return { lines = lines, row = self.row, col = self.col,
+                 top = self.top, left = self.left }
+    end
+
+    local function pushUndo()
+        undoStack[#undoStack + 1] = snapshot()
+        if #undoStack > 60 then table.remove(undoStack, 1) end
+        redoStack = {}
+    end
+
+    local function applySnapshot(s)
+        self.lines = s.lines
+        self.row, self.col = s.row, s.col
+        self.top, self.left = s.top, s.left
+        self.modified = true
+        title()
+        win.dirty = true
+    end
+
+    local function undo()
+        if #undoStack == 0 then
+            self.status = "Nothing to undo"
+            win.dirty = true
+            return
+        end
+        redoStack[#redoStack + 1] = snapshot()
+        applySnapshot(table.remove(undoStack))
+        self.status = "Undo"
+    end
+    self.undo = undo
+
+    local function redo()
+        if #redoStack == 0 then
+            self.status = "Nothing to redo"
+            win.dirty = true
+            return
+        end
+        undoStack[#undoStack + 1] = snapshot()
+        applySnapshot(table.remove(redoStack))
+        self.status = "Redo"
+    end
+    self.redo = redo
+
+    local lastFind = ""
+
+    --- Find the next occurrence from just after the caret, wrapping once.
+    local function findNext(text)
+        text = tostring(text or "")
+        if text == "" then return end
+        lastFind = text
+        local needle = text:lower()
+        local function from(row, col)
+            for r = row, #self.lines do
+                local line = self.lines[r]:lower()
+                local start = (r == row) and col or 1
+                local s = line:find(needle, start, true)
+                if s then return r, s end
+            end
+        end
+        local r, c = from(self.row, self.col + 1)
+        if not r then r, c = from(1, 1) end
+        if r then
+            self.row, self.col = r, c
+            self.status = "Found: " .. text
+        else
+            self.status = "Not found: " .. text
+        end
+        win.dirty = true
+    end
+    self.find = findNext
+
+    local function findDialog()
+        dialogs.open(win, {
+            type = "prompt",
+            title = "Find",
+            label = "Find text:",
+            initial = lastFind,
+            onSubmit = findNext,
+        })
+    end
+    self.findDialog = findDialog
+
+    --- Clipboard: the current line is the unit of text, which is what a
+    --- line-oriented editor can offer without a selection model.
+    function self:copy()
+        if not clipboard then return false end
+        clipboard.copyText(curLine(), "line")
+        self.status = "Copied line"
+        win.dirty = true
+        return true
+    end
+
+    function self:cut()
+        if not clipboard then return false end
+        clipboard.copyText(curLine(), "line")
+        pushUndo()
+        if #self.lines > 1 then
+            table.remove(self.lines, self.row)
+            if self.row > #self.lines then self.row = #self.lines end
+        else
+            self.lines[1] = ""
+        end
+        self.col = 1
+        self.modified = true
+        self.status = "Cut line"
+        title()
+        win.dirty = true
+        return true
+    end
+
+    function self:paste()
+        if not clipboard then return false end
+        local text = clipboard.pasteText()
+        if not text then return false end
+        text = text:gsub("\r\n", "\n"):gsub("\r", "\n")
+        local parts = {}
+        for line in (text .. "\n"):gmatch("(.-)\n") do parts[#parts + 1] = line end
+        if #parts == 0 then return false end
+        pushUndo()
+        local line = curLine()
+        local tail = line:sub(self.col)
+        self.lines[self.row] = line:sub(1, self.col - 1) .. parts[1]
+        for i = 2, #parts do
+            table.insert(self.lines, self.row + i - 1, parts[i])
+        end
+        local last = self.row + #parts - 1
+        self.lines[last] = self.lines[last] .. tail
+        self.row = last
+        self.col = #self.lines[last] - #tail + 1
+        self.modified = true
+        self.status = "Pasted"
+        title()
+        win.dirty = true
+        return true
+    end
+
     local function insert(str)
+        pushUndo()
         local line = curLine()
         self.lines[self.row] = line:sub(1, self.col - 1) .. str .. line:sub(self.col)
         self.col = self.col + #str
@@ -238,6 +381,7 @@ function app.create(win, opts, ctx)
     end
 
     local function backspace()
+        pushUndo()
         if self.col > 1 then
             local line = curLine()
             self.lines[self.row] = line:sub(1, self.col - 2) .. line:sub(self.col)
@@ -255,6 +399,7 @@ function app.create(win, opts, ctx)
     end
 
     local function deleteChar()
+        pushUndo()
         local line = curLine()
         if self.col <= #line then
             self.lines[self.row] = line:sub(1, self.col - 1) .. line:sub(self.col + 1)
@@ -268,6 +413,7 @@ function app.create(win, opts, ctx)
     end
 
     local function newline()
+        pushUndo()
         local line = curLine()
         local tail = line:sub(self.col)
         self.lines[self.row] = line:sub(1, self.col - 1)
@@ -294,7 +440,9 @@ function app.create(win, opts, ctx)
         local x = 4
         r.new = { x, 3, 34, 14 }; x = x + 36
         r.open = { x, 3, 34, 14 }; x = x + 36
-        r.save = { x, 3, 34, 14 }; x = x + 40
+        r.save = { x, 3, 34, 14 }; x = x + 38
+        r.undo = { x, 3, 34, 14 }; x = x + 36
+        r.find = { x, 3, 34, 14 }
         return r
     end
 
@@ -316,6 +464,10 @@ function app.create(win, opts, ctx)
             { state = self.hover == "open" and "hover" or nil })
         widgets.button(dc, r.save[1], r.save[2], r.save[3], r.save[4], "Save",
             { state = self.hover == "save" and "hover" or nil })
+        widgets.button(dc, r.undo[1], r.undo[2], r.undo[3], r.undo[4], "Undo",
+            { state = self.hover == "undo" and "hover" or nil })
+        widgets.button(dc, r.find[1], r.find[2], r.find[3], r.find[4], "Find",
+            { state = self.hover == "find" and "hover" or nil })
         self.rects = r
 
         local textY = TOOLBAR_H + 2
@@ -394,6 +546,7 @@ function app.create(win, opts, ctx)
             self.row, self.col, self.top, self.left = 1, 1, 1, 0
             self.modified = false
             self.status = ""
+            undoStack, redoStack = {}, {}
             title()
             win.dirty = true
         end)
@@ -406,6 +559,8 @@ function app.create(win, opts, ctx)
             if hot(x, y, r.new) then newFile(); return true end
             if hot(x, y, r.open) then openFileDialog(); return true end
             if hot(x, y, r.save) then save(); return true end
+            if hot(x, y, r.undo) then undo(); return true end
+            if hot(x, y, r.find) then findDialog(); return true end
         end
         -- click into the text area
         if y >= TOOLBAR_H + 2 and y < ch - STATUS_H then
@@ -432,7 +587,9 @@ function app.create(win, opts, ctx)
         local newHover = nil
         if hot(x, y, r.new) then newHover = "new"
         elseif hot(x, y, r.open) then newHover = "open"
-        elseif hot(x, y, r.save) then newHover = "save" end
+        elseif hot(x, y, r.save) then newHover = "save"
+        elseif hot(x, y, r.undo) then newHover = "undo"
+        elseif hot(x, y, r.find) then newHover = "find" end
         if newHover ~= self.hover then
             self.hover = newHover
             win.dirty = true
@@ -515,6 +672,13 @@ function app.create(win, opts, ctx)
             if key == keys.s then save(); return true end
             if key == keys.o then openFileDialog(); return true end
             if key == keys.n then newFile(); return true end
+            if key == keys.z then undo(); return true end
+            if key == keys.y then redo(); return true end
+            if key == keys.f then findDialog(); return true end
+        end
+        if key == keys.f3 then
+            if lastFind == "" then findDialog() else findNext(lastFind) end
+            return true
         end
         return realKey(self, key)
     end

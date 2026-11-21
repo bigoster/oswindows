@@ -8,9 +8,14 @@
 -- Bootstrap on a CraftOS computer (CC:CE + CC-Graphics, http enabled):
 --
 --   wget https://raw.githubusercontent.com/OWNER/REPO/BRANCH/install.lua install.lua
---   install.lua             -- full install
+--   install.lua             -- asks which edition to install
+--   install.lua full        -- everything
 --   install.lua standard    -- core + the standard apps
 --   install.lua core        -- smallest bootable install
+--
+-- Running it with no argument opens a small menu (full / core / standard)
+-- and asks for confirmation; an unknown argument asks again instead of
+-- aborting.
 --
 -- or, without saving a copy:
 --
@@ -44,8 +49,80 @@ local MODES = {
     core = { core = true },
 }
 
+local MODE_ORDER = { "full", "core", "standard" }
+local MODE_HELP = {
+    full = "everything, including Paint, Browser and photos",
+    core = "smallest bootable desktop",
+    standard = "core plus the built-in apps",
+}
+
 local function die(msg)
     error(msg, 0)
+end
+
+--- True when this shell can ask the player a question. `wget run` and a
+-- normal shell both can; the headless tests deliberately cannot.
+local function canPrompt()
+    return type(io) == "table" and type(io.write) == "function"
+        and type(io.read) == "function"
+end
+
+local function readLine()
+    local ok, line = pcall(io.read)
+    if not ok or type(line) ~= "string" then return nil end
+    return line:match("^%s*(.-)%s*$")
+end
+
+--- Ask which edition to install. Returns nil only when input is unavailable;
+-- the caller then keeps the old default (full). Invalid answers re-ask
+-- instead of aborting the install.
+local function chooseMode()
+    if not canPrompt() then return nil end
+
+    io.write("\nChoose what to install:\n\n")
+    for i, mode in ipairs(MODE_ORDER) do
+        io.write(("  [%d] %-8s %s\n"):format(i, mode, MODE_HELP[mode]))
+    end
+    io.write("\n")
+
+    while true do
+        io.write("Edition [1-3, Enter = full]: ")
+        local answer = readLine()
+        if answer == nil or answer == "" then answer = "1" end
+
+        local low = answer:lower()
+        local mode
+        if low == "1" or low == "full" then
+            mode = "full"
+        elseif low == "2" or low == "core" then
+            mode = "core"
+        elseif low == "3" or low == "standard" then
+            mode = "standard"
+        end
+
+        if not mode then
+            io.write("  Please type 1, 2, 3, full, core or standard.\n\n")
+        else
+            local confirmed = false
+            while true do
+                io.write(("Confirm %s [y/n] (Enter = yes): "):format(mode))
+                local yes = readLine()
+                if yes == nil or yes == "" or yes:lower():match("^y") then
+                    confirmed = true
+                    break
+                elseif yes:lower():match("^n") then
+                    break
+                else
+                    io.write("  Please answer y or n.\n")
+                end
+            end
+            if confirmed then
+                io.write("\n")
+                return mode
+            end
+            io.write("\n")
+        end
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -250,10 +327,21 @@ local function main(modeName)
     if not shell or not shell.run then
         die("This program must be run from the shell, not from the Lua REPL.")
     end
-    local wanted = MODES[modeName or "full"]
+    local wanted = modeName and MODES[modeName]
     if not wanted then
-        die(("unknown install mode %q (use full, standard or core)")
-            :format(tostring(modeName)))
+        -- No argument (or a typo) means "ask", not "abort". A headless run
+        -- has no input API: keep the old default of a full install there,
+        -- and keep rejecting an explicitly wrong argument.
+        if modeName == nil or canPrompt() then
+            if modeName ~= nil then
+                io.write(("Unknown edition %q.\n"):format(tostring(modeName)))
+            end
+            modeName = chooseMode() or "full"
+            wanted = MODES[modeName]
+        else
+            die(("unknown install mode %q (use full, standard or core)")
+                :format(tostring(modeName)))
+        end
     end
     if type(bit32) ~= "table" then
         die("This computer's Lua has no bit32, so downloads cannot be verified.")
@@ -261,7 +349,7 @@ local function main(modeName)
 
     io.write("CC-Windows installer\n")
     io.write(("  %s/%s @ %s\n"):format(OWNER, REPO, BRANCH))
-    io.write(("  mode: %s\n\n"):format(modeName or "full"))
+    io.write(("  mode: %s\n\n"):format(modeName))
 
     wget(MANIFEST_URL, MANIFEST_TMP)
     local manifestText = readAll(MANIFEST_TMP)

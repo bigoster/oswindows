@@ -91,11 +91,16 @@ local DEFAULTS = {
     theme = "light",
     wallpaper = "picture",
     wallpaperPath = "/ccwin/images/landscape.cwp",
+    wallpaperFit = "stretch",
     wallpaperColour = "#3A6EA5",
     accentColour = "#0078D4",
     clockSeconds = false,
     lastPath = "/",
     iconSize = "medium",
+    taskbarPosition = "bottom",
+    uiDensity = "normal",
+    reduceMotion = false,
+    windowGeometry = {},
 }
 
 local settingsWarnings = {}
@@ -151,16 +156,26 @@ do
         end
     end
 
-    repair("theme", DEFAULTS.theme, function(v) return v == "light" or v == "dark" end)
+    repair("theme", DEFAULTS.theme,
+        function(v) return v == "light" or v == "dark" or v == "high-contrast" end)
     repair("wallpaper", DEFAULTS.wallpaper,
         function(v) return v == "picture" or v == "solid" end)
     repair("wallpaperPath", DEFAULTS.wallpaperPath, isPath)
+    repair("wallpaperFit", DEFAULTS.wallpaperFit,
+        function(v) return v == "stretch" or v == "fill" or v == "fit"
+            or v == "center" or v == "tile" end)
     repair("wallpaperColour", DEFAULTS.wallpaperColour, isColour)
     repair("accentColour", DEFAULTS.accentColour, isColour)
     repair("clockSeconds", DEFAULTS.clockSeconds, function(v) return type(v) == "boolean" end)
     repair("lastPath", DEFAULTS.lastPath, isPath)
     repair("iconSize", DEFAULTS.iconSize,
         function(v) return v == "small" or v == "medium" or v == "large" end)
+    repair("taskbarPosition", DEFAULTS.taskbarPosition,
+        function(v) return v == "bottom" or v == "top" end)
+    repair("uiDensity", DEFAULTS.uiDensity,
+        function(v) return v == "compact" or v == "normal" or v == "comfortable" end)
+    repair("reduceMotion", DEFAULTS.reduceMotion, function(v) return type(v) == "boolean" end)
+    repair("windowGeometry", DEFAULTS.windowGeometry, function(v) return type(v) == "table" end)
 
     -- Unknown keys are kept: a newer build may have written them and an
     -- older one must not throw them away.
@@ -213,6 +228,8 @@ local dialogs = loadModule("core/dialogs.lua")
 local backdrop = loadModule("core/backdrop.lua")
 local menu = loadModule("core/menu.lua")
 local wm = loadModule("core/wm.lua")
+local clipboard = loadOptionalModule("core/clipboard.lua")
+local notify = loadOptionalModule("core/notify.lua")
 local desktop = loadModule("core/desktop.lua")
 local fabric = loadModule("core/fabric.lua")
 local programs = loadModule("core/programs.lua")
@@ -246,7 +263,7 @@ do
     end
 end
 
-local APP_LIST = { "console", "explorer", "editor", "paint", "settings", "system", "browser" }
+local APP_LIST = { "console", "explorer", "editor", "paint", "settings", "system", "browser", "help" }
 local apps = {}
 for i, id in ipairs(APP_LIST) do
     local app = loadOptionalModule("apps/" .. id .. ".lua")
@@ -274,11 +291,13 @@ local function applySettings()
         logFault("theme", err)
         pcall(theme.install, DEFAULTS.theme, DEFAULTS.accentColour, DEFAULTS.wallpaperColour)
     end
+    if wm.configure then wm.configure(settings) end
     local ok2, err2 = pcall(desktop.rebuild)
     if not ok2 then logFault("desktop.rebuild", err2) end
     wm.invalidateSurfaces()
     state.onSettingsChanged = nil
     wm.dirty = true
+    if notify then notify.tick() end
 end
 
 state.save = saveSettings
@@ -375,7 +394,18 @@ local function boot()
         image = image,
         hash = hash,
         update = update,
+        notify = notify,
+        clipboard = clipboard,
     }
+    if wm.configure then wm.configure(settings) end
+
+    if notify then
+        notify.attach {
+            gfx = gfx, theme = theme, widgets = widgets,
+            icons = icons, wm = wm, state = state,
+            clipboard = clipboard,
+        }
+    end
 
     desktop.attach {
         gfx = gfx,
@@ -389,6 +419,7 @@ local function boot()
         state = state,
         settings = settings,
         programs = programs,
+        notify = notify,
     }
 
     wm.setDesktop(desktop)
@@ -410,6 +441,8 @@ local function boot()
         hash = hash,
         update = update,
         safeMode = crashedLastBoot,
+        notify = notify,
+        clipboard = clipboard,
     }
 
     -- The global term redirect follows the focused window: consoles own
@@ -433,10 +466,20 @@ local function boot()
     storage.delete(BOOT_MARKER)
 
     if crashedLastBoot then
-        pcall(desktop.alert, "Recovery",
-            "CC-Windows did not finish starting last time.\n"
-                .. "It is running with safe default settings; your\n"
-                .. "settings file has not been changed.")
+        if notify then
+            notify.push {
+                title = "Recovery",
+                message = "CC-Windows did not finish starting last time; "
+                    .. "safe default settings are in use.",
+                kind = "error",
+                timeout = 10,
+            }
+        else
+            pcall(desktop.alert, "Recovery",
+                "CC-Windows did not finish starting last time.\n"
+                    .. "It is running with safe default settings; your\n"
+                    .. "settings file has not been changed.")
+        end
     end
 
     -- Test hook: expose internals so the headless test harness can poke
@@ -447,6 +490,7 @@ local function boot()
             state = state, gfx = gfx, theme = theme, native = native,
             fabric = fabric, programs = programs, loading = loading,
             storage = storage, picture = picture, image = image,
+            notify = notify, clipboard = clipboard,
         }
     end
 
@@ -521,6 +565,10 @@ local function boot()
                 end
                 local ok, err = pcall(desktop.updateClock, checkPower)
                 if not ok then logFault("clock", err) end
+                if notify then
+                    local okN, errN = pcall(notify.tick)
+                    if not okN then logFault("notify", errN) end
+                end
                 if checkPower then
                     pcall(fabric.poll)
                 end

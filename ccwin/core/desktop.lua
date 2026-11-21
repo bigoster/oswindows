@@ -8,7 +8,7 @@
 local desktop = {}
 
 local gfx, theme, widgets, icons, wm, backdrop, dialogs, menu, C
-local state, settings, programs
+local state, settings, programs, notify
 
 local wallpaper = {}
 local iconGrid = {}
@@ -16,6 +16,7 @@ local entries = {}
 local selectedFile = nil
 local press = nil              -- icon press / drag in progress
 local startMenuOpen = false
+local startSelection = nil     -- keyboard highlight in the Start menu
 local desktopDialog = nil      -- modal dialog owned by the desktop itself
 local clockText = ""
 local powerState = nil
@@ -25,7 +26,7 @@ local ICON_PAD = 6
 local TASK_START_W = 50
 local ROW_H = 15
 
-local DESKTOP_APPS = { "explorer", "console", "editor", "paint", "settings", "system", "browser" }
+local DESKTOP_APPS = { "explorer", "console", "editor", "paint", "settings", "system", "browser", "help" }
 
 -- Icon views, the desktop equivalent of Windows' Large/Medium/Small icons.
 -- `medium` is the default and must keep the original 62x54 grid: the shell's
@@ -54,6 +55,7 @@ function desktop.attach(d)
     C = theme.C
     state, settings = d.state, d.settings
     programs = d.programs
+    notify = d.notify
     seedAndLoad()
 end
 
@@ -76,8 +78,8 @@ local function metrics()
 end
 
 local function areaSize()
-    local W, H = gfx.size()
-    return W, H - wm.TASKBAR_H
+    local _, _, w, h = wm.desktopArea()
+    return w, h
 end
 
 local function mark()
@@ -448,9 +450,9 @@ end
 
 local function openDesktopDialog(spec)
     if desktopDialog and desktopDialog.dialog then return end
-    local W, H = gfx.size()
+    local x, y, w, h = wm.desktopArea()
     desktopDialog = {
-        content = { x = 0, y = 0, w = W, h = H - wm.TASKBAR_H },
+        content = { x = x, y = y, w = w, h = h },
         dialog = nil,
     }
     dialogs.open(desktopDialog, spec)
@@ -739,12 +741,17 @@ local function drawLogo(rootDC, x, y, size)
     rootDC:fill(x + q + 1, y + q + 1, size - q - 1, size - q - 1, C.accentDark)
 end
 
+local function barRect()
+    return wm.taskbarRect()
+end
+
 local function taskButtons()
-    local W, H = gfx.size()
-    local y = H - wm.TASKBAR_H
+    local W = gfx.size()
+    local _, y = barRect()
     local list = {}
     local x = TASK_START_W + 4
-    local trayW = gfx.textWidth(clockText) + (powerState ~= nil and 22 or 10)
+    local bellW = notify and notify.trayWidth() or 0
+    local trayW = gfx.textWidth(clockText) + bellW + (powerState ~= nil and 22 or 10)
     local open = wm.list()
     local avail = W - trayW - x - 6
     local width = 88
@@ -761,10 +768,17 @@ end
 
 local function startMenuRect()
     local W, H = gfx.size()
-    local barY = H - wm.TASKBAR_H
-    local height = math.min(barY - 2, 190)
+    local barX, barY, barW, barH = barRect()
+    local areaX, areaY, areaW, areaH = wm.desktopArea()
+    local height = math.min(areaH - 2, 190)
     local width = math.min(150, W - 4)
-    return 1, barY - height, width, height
+    local y
+    if barY <= 0 then
+        y = barH + 1
+    else
+        y = barY - height
+    end
+    return 1, y, width, height
 end
 desktop.startMenuRect = startMenuRect
 
@@ -784,8 +798,11 @@ local function drawStartMenu(rootDC)
 
     -- applications
     local iy = y + 27
-    for _, appId in ipairs(apps) do
+    for i, appId in ipairs(apps) do
         local app = appDef(appId)
+        if startSelection == i then
+            rootDC:fill(x + 2, iy, width - 4, ROW_H, C.taskbarHover)
+        end
         icons.draw(rootDC, app.icon, x + 6, iy + 3, 1)
         rootDC:text(x + 18, iy + 3, widgets.ellipsis(app.name, width - 26), C.text)
         iy = iy + ROW_H
@@ -794,8 +811,14 @@ local function drawStartMenu(rootDC)
     -- power section pinned to the bottom
     local py = y + height - 2 * ROW_H - 4
     rootDC:fill(x + 1, py, width - 2, 1, C.bevelMid)
+    if startSelection == #apps + 1 then
+        rootDC:fill(x + 2, py + 3, width - 4, ROW_H, C.taskbarHover)
+    end
     rootDC:text(x + 20, py + 5, "Restart", C.text)
     icons.draw(rootDC, "power", x + 7, py + 5, 1)
+    if startSelection == #apps + 2 then
+        rootDC:fill(x + 2, py + ROW_H + 3, width - 4, ROW_H, C.taskbarHover)
+    end
     icons.draw(rootDC, "power", x + 7, py + ROW_H + 5, 1)
     rootDC:text(x + 20, py + ROW_H + 5, "Shut down", C.text)
 end
@@ -838,23 +861,25 @@ end
 --- above the normal taskbar/window layers.
 function desktop.canPartial()
     return backRows ~= nil and not startMenuOpen and not desktop.dialogOpen()
+        and not (notify and notify.visible())
 end
 
 function desktop.drawFront(rootDC)
     local W, H = gfx.size()
-    local y = H - wm.TASKBAR_H
+    local bx, by, bw, bh = barRect()
 
-    rootDC:fill(0, y, W, wm.TASKBAR_H, C.taskbar)
-    rootDC:fill(0, y, W, 1, C.taskbarHover)
+    rootDC:fill(bx, by, bw, bh, C.taskbar)
+    local edge = (by <= 0) and (by + bh - 1) or by
+    rootDC:fill(bx, edge, bw, 1, C.taskbarHover)
 
     -- start button
-    rootDC:fill(0, y + 1, TASK_START_W, wm.TASKBAR_H - 1,
+    rootDC:fill(bx, by + 1, TASK_START_W, bh - 1,
         startMenuOpen and C.taskbarHover or C.taskbar)
     if startMenuOpen then
-        rootDC:rect(0, y + 1, TASK_START_W, wm.TASKBAR_H - 1, C.accent)
+        rootDC:rect(bx, by + 1, TASK_START_W, bh - 1, C.accent)
     end
-    drawLogo(rootDC, 5, y + 3, 11)
-    rootDC:text(20, y + 4, "Start", C.white)
+    drawLogo(rootDC, bx + 5, by + 3, 11)
+    rootDC:text(bx + 20, by + 4, "Start", C.white)
 
     -- task buttons
     local focusedWin = wm.focused()
@@ -872,14 +897,17 @@ function desktop.drawFront(rootDC)
         rootDC:text(button.x + 14, button.y + 2, text, C.white)
     end
 
-    -- tray: clock (and the CC:CE power indicator when one is present)
+    -- tray: notification bell, clock, and the CC:CE power indicator
     local clockW = gfx.textWidth(clockText)
-    rootDC:text(W - clockW - 8, y + 4, clockText, C.white)
+    local clockX = W - clockW - 8
+    rootDC:text(clockX, by + 4, clockText, C.white)
+    local trayX = clockX - (notify and 38 or 18)
+    if notify then notify.drawTray(rootDC, clockX - 20, by, bh) end
     if powerState ~= nil then
         local colour = powerState and C.success or C.danger
-        rootDC:fill(W - clockW - 18, y + 5, 7, 7, colour)
-        rootDC:fill(W - clockW - 18, y + 5, 7, 1, C.white)
-        rootDC:fill(W - clockW - 18, y + 11, 7, 1, C.black)
+        rootDC:fill(trayX, by + 5, 7, 7, colour)
+        rootDC:fill(trayX, by + 5, 7, 1, C.white)
+        rootDC:fill(trayX, by + 11, 7, 1, C.black)
     end
 
     if startMenuOpen then drawStartMenu(rootDC) end
@@ -999,13 +1027,14 @@ end
 
 function desktop.barClick(x, y, button, double)
     local W, H = gfx.size()
-    local barY = H - wm.TASKBAR_H
+    local bx, by, bw, bh = barRect()
     local menuX, menuY, menuW, menuH = startMenuRect()
 
-    if y >= barY and x >= 0 and x < TASK_START_W then
+    if y >= by and y < by + bh and x >= 0 and x < TASK_START_W then
         if button == 1 then
             if menu and menu.isOpen() then menu.close() end
             startMenuOpen = not startMenuOpen
+            startSelection = startMenuOpen and 1 or nil
             mark()
         end
         return true
@@ -1018,7 +1047,7 @@ function desktop.barClick(x, y, button, double)
             local iy = menuY + 27
             for _, appId in ipairs(apps) do
                 if y >= iy and y < iy + ROW_H then
-                    startMenuOpen = false
+                    startMenuOpen, startSelection = false, nil
                     wm.create(appId)
                     return true
                 end
@@ -1026,21 +1055,21 @@ function desktop.barClick(x, y, button, double)
             end
             local py = menuY + menuH - 2 * ROW_H - 4
             if y >= py and y < py + ROW_H then
-                startMenuOpen = false
+                startMenuOpen, startSelection = false, nil
                 if state.onPower then state.onPower("restart") end
                 return true
             elseif y >= py + ROW_H and y < py + 2 * ROW_H then
-                startMenuOpen = false
+                startMenuOpen, startSelection = false, nil
                 if state.onPower then state.onPower("shutdown") end
                 return true
             end
         end
-        startMenuOpen = false
+        startMenuOpen, startSelection = false, nil
         mark()
         return true
     end
 
-    if y >= barY then
+    if y >= by and y < by + bh then
         for _, button2 in ipairs(taskButtons()) do
             if x >= button2.x and x < button2.x + button2.w
                 and y >= button2.y and y < button2.y + button2.h then
@@ -1059,8 +1088,61 @@ function desktop.barClick(x, y, button, double)
                 return true
             end
         end
+        -- tray bell
+        if notify then
+            local clockW = gfx.textWidth(clockText)
+            local bellX = W - clockW - 28
+            if x >= bellX and x < bellX + notify.trayWidth() then
+                if menu and menu.isOpen() then menu.close() end
+                notify.trayClick(button)
+                mark()
+                return true
+            end
+        end
         if button == 2 then
             desktop.windowMenu(wm.focused(), x, y - 60)
+        end
+        return true
+    end
+    return false
+end
+
+--- Ctrl+Esc opens or closes the Start menu.
+function desktop.toggleStartMenu()
+    if desktopDialog and desktopDialog.dialog then return end
+    startMenuOpen = not startMenuOpen
+    startSelection = startMenuOpen and 1 or nil
+    if menu and menu.isOpen() then menu.close() end
+    mark()
+end
+
+--- Keyboard navigation inside the Start menu. Returns true when the key
+-- was used. Up/down move, Enter opens, Escape closes.
+function desktop.startKey(key)
+    if not startMenuOpen then return false end
+    local apps = startApps()
+    local total = #apps + 2
+    if key == keys.escape then
+        startMenuOpen, startSelection = false, nil
+        mark()
+        return true
+    elseif key == keys.up then
+        startSelection = ((startSelection or 1) - 2) % total + 1
+        mark()
+        return true
+    elseif key == keys.down then
+        startSelection = ((startSelection or total) % total) + 1
+        mark()
+        return true
+    elseif key == keys.enter then
+        local pick = startSelection or 1
+        startMenuOpen, startSelection = false, nil
+        if pick <= #apps then
+            wm.create(apps[pick])
+        elseif pick == #apps + 1 then
+            if state.onPower then state.onPower("restart") end
+        else
+            if state.onPower then state.onPower("shutdown") end
         end
         return true
     end
@@ -1153,6 +1235,48 @@ function desktop.mouseUp(x, y, button)
     return true
 end
 
+--- Arrow-key movement between desktop icons. Moves to the nearest icon
+--- in the requested direction so a grid of links behaves like Windows.
+local function moveSelection(key)
+    if #iconGrid == 0 then return false end
+    local m = metrics()
+    local cur
+    for _, g in ipairs(iconGrid) do
+        if g.entry.file == selectedFile then cur = g break end
+    end
+    if not cur then
+        selectedFile = iconGrid[1].entry.file
+        mark()
+        return true
+    end
+    local cx = cur.x + m.w / 2
+    local cy = cur.y + m.h / 2
+    local best, bestScore
+    for _, g in ipairs(iconGrid) do
+        if g ~= cur then
+            local dx = (g.x + m.w / 2) - cx
+            local dy = (g.y + m.h / 2) - cy
+            local primary, secondary
+            if key == keys.left then primary, secondary = -dx, math.abs(dy)
+            elseif key == keys.right then primary, secondary = dx, math.abs(dy)
+            elseif key == keys.up then primary, secondary = -dy, math.abs(dx)
+            else primary, secondary = dy, math.abs(dx) end
+            if primary > 2 then
+                local score = primary + secondary * 0.7
+                if not bestScore or score < bestScore then
+                    best, bestScore = g, score
+                end
+            end
+        end
+    end
+    if best then
+        selectedFile = best.entry.file
+        mark()
+        return true
+    end
+    return false
+end
+
 --- Keyboard on the desktop (no window focused).
 function desktop.key(key)
     if desktopDialog and desktopDialog.dialog then
@@ -1169,6 +1293,19 @@ function desktop.key(key)
     elseif key == keys.enter and e then
         openEntry(e)
         return true
+    elseif key == keys.left or key == keys.right
+        or key == keys.up or key == keys.down then
+        return moveSelection(key)
+    elseif key == keys.home and #iconGrid > 0 then
+        selectedFile = iconGrid[1].entry.file
+        mark()
+        return true
+    elseif key == keys["end"] or key == keys.endKey then
+        if #iconGrid > 0 then
+            selectedFile = iconGrid[#iconGrid].entry.file
+            mark()
+            return true
+        end
     elseif key == keys.escape then
         -- Escape unwinds one layer at a time: start menu, then selection.
         if startMenuOpen then
@@ -1212,10 +1349,11 @@ end
 -- Repainting just this strip means a clock tick no longer rebuilds the
 -- wallpaper, the icons and every open window.
 local function markTray()
-    local W, H = gfx.size()
+    local W = gfx.size()
     local x = W - 96
     if x < 0 then x = 0 end
-    wm.markRect(x, H - wm.TASKBAR_H, W - x, wm.TASKBAR_H)
+    local _, by, _, bh = barRect()
+    wm.markRect(x, by, W - x, bh)
 end
 
 function desktop.updateClock(checkPower)

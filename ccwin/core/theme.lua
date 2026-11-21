@@ -90,6 +90,20 @@ local PAL_DARK = {
     [93] = 0x2C3E50, [94] = 0x2C2C2C, [95] = 0xE74C3C,
 }
 
+-- High contrast: black chrome, white ink, yellow selection. Every value
+-- here is also a legal accent target, so a user colour still works; the
+-- theme's own contrast does the rest.
+local PAL_HC = {
+    [18] = 0x000000, [19] = 0x1C1C1C, [20] = 0x000000,
+    [21] = 0xFFFFFF, [22] = 0xFFFFFF, [23] = 0xFFFFFF, [24] = 0x000000,
+    [25] = 0x000000, [26] = 0x333300,
+    [27] = 0xFFFFFF, [28] = 0xE6E600, [29] = 0xFFFF00, [30] = 0xC8C800,
+    [31] = 0xFFFF66, [32] = 0x333300, [33] = 0x000000,
+    [34] = 0xFF5050, [35] = 0x00FF00, [36] = 0xFFD700,
+    [83] = 0x000000, [90] = 0x000000, [91] = 0xFFFFFF, [92] = 0xFFFF00,
+    [93] = 0x333300, [94] = 0x1A1A1A, [95] = 0xCC0000,
+}
+
 theme.mode = "light"
 
 local function hsv(h, s, v)
@@ -125,9 +139,15 @@ function theme.toHex(n)
     return string.format("#%06X", math.floor(n) % 0x1000000)
 end
 
+local function paletteFor(mode)
+    if mode == "dark" then return PAL_DARK end
+    if mode == "high-contrast" then return PAL_HC end
+    return PAL_LIGHT
+end
+
 function theme.hexOf(index)
-    local n = PAL_COMMON[index]
-    if not n then n = theme.mode == "dark" and PAL_DARK[index] or PAL_LIGHT[index] end
+    local n = paletteFor(theme.mode)[index]
+    if not n then n = PAL_COMMON[index] end
     return n and theme.toHex(n) or nil
 end
 
@@ -149,9 +169,9 @@ end
 --- taskbar highlights - with the darker/lighter shades derived from the
 --- accent) and the palette slot the solid wallpaper renders from.
 function theme.install(mode, accentHex, solidHex)
-    mode = (mode == "dark") and "dark" or "light"
+    if mode ~= "dark" and mode ~= "high-contrast" then mode = "light" end
     theme.mode = mode
-    local custom = (mode == "dark") and PAL_DARK or PAL_LIGHT
+    local custom = paletteFor(mode)
     -- Always talk to the native terminal: a console window may own the
     -- global `term` redirect, and its palette entry points are CC colour
     -- bits rather than raw mode-2 indices.
@@ -187,7 +207,7 @@ function theme.install(mode, accentHex, solidHex)
         t.setPaletteColor(C.accentDark, mix(accent, 0x000000, 0.30))
         t.setPaletteColor(C.accentLight, mix(accent, 0xFFFFFF, 0.35))
         t.setPaletteColor(C.accentFaint,
-            mode == "dark" and mix(accent, 0x000000, 0.78)
+            mode ~= "light" and mix(accent, 0x000000, 0.78)
             or mix(accent, 0xFFFFFF, 0.86))
     end
     -- The solid wallpaper always renders from its own slot, so any hex

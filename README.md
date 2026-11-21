@@ -39,13 +39,20 @@ Or without saving a copy of the installer:
 wget run https://raw.githubusercontent.com/bigoster/oswindows/main/install.lua
 ```
 
-The installer can also do a smaller install:
+The installer asks which edition to install when no argument is given:
 
 ```
-install.lua            -- full: core, standard apps and extras
+install.lua            -- menu: full / core / standard, then a y/n confirm
+install.lua full       -- everything
 install.lua standard   -- core + the standard apps
 install.lua core       -- the smallest bootable desktop
 ```
+
+The menu accepts `1`–`3` or an edition name and re-asks after an unknown
+answer; pressing Enter at the edition prompt picks full, and the
+confirmation defaults to yes. Headless runs (no input API) keep the old
+default of a full install, while an explicitly invalid argument is still an
+error.
 
 `install.lua` reads `manifest.txt`, the release's file list. Each line
 carries the file's size, SHA-256 hash, download path, destination and
@@ -77,10 +84,11 @@ lua52 tools/build.lua --check  # fails when dist is stale
 lua52 tools/budget.lua         # size budgets and manifest sanity
 ```
 
-`tools/build.lua` minifies each Lua file with `tools/minify.lua` (comments and
-whitespace only — identifiers are never renamed), copies non-Lua files byte
-for byte, and refuses to build when a Lua file under `ccwin/` is missing from
-its `SOURCES` list. `files.txt` stays in its old two-column form so 1.2
+`tools/build.lua` minifies each Lua file with `tools/minify.lua` (comments,
+whitespace and scope-aware shortening of local names — globals, field names
+and the app API are never renamed), copies non-Lua files byte for byte, and
+refuses to build when a Lua file under `ccwin/` is missing from its `SOURCES`
+list. `files.txt` stays in its old two-column form so 1.2
 installs can still read it; `manifest.txt` is what current installers use.
 The build fails if the full install exceeds 350 KB, core exceeds 210 KB, or
 any single file exceeds 200 KB.
@@ -119,6 +127,8 @@ each local file once.
     │   ├── backdrop.lua  (wallpaper renderers, picture loading)
     │   ├── picture.lua   (NFP / CWP1 / CWP2 picture codec)
     │   ├── hash.lua      (SHA-256 for verified downloads)
+    │   ├── clipboard.lua (shared text/file clipboard)
+    │   ├── notify.lua    (toasts, action centre and unread tray badge)
     │   ├── update.lua    (transactional update journal, rollback and recovery)
     │   ├── storage.lua   (atomic writes, size caps, cache/log housekeeping)
     │   ├── image.lua     (pure-Lua PNG / JPEG / WebP decoders, loaded on demand)
@@ -129,7 +139,8 @@ each local file once.
     │   ├── console.lua   (Console — hosts a real CraftOS shell)
     │   ├── editor.lua    (Notepad)
     │   ├── paint.lua     (Paint)
-    │   ├── settings.lua  (Settings)
+    │   ├── settings.lua  (Settings, two pages)
+    │   ├── help.lua      (Help topics and the shortcut sheet)
     │   ├── system.lua    (System monitor)
     │   └── browser.lua   (Browser)
     ├── images/
@@ -181,7 +192,8 @@ or the disk is too full, the band says exactly what went wrong.
    `files.txt` and `manifest.txt`.
 3. Bump the number in `ccwin/version` before publishing — that file is what
    every installed computer compares against, so nothing is offered until it
-   changes.
+   changes. **The current tree still says `1.2`; bump it before publishing
+   the Phase 3/4 release, or existing 1.2 installs will not see an update.**
 
 Hand-edited system files are replaced the next time an update installs,
 exactly like re-running the installer.
@@ -201,7 +213,9 @@ exactly like re-running the installer.
   missing picture falls back to the landscape. **CWP2** stores a full
   306×171 wallpaper in about 8 KB with run-length compression (the
   shipped landscape is 7.6 KB instead of 102 KB), and Paint saves new
-  pictures in that format; older CWP1 and NFP files still load
+  pictures in that format; older CWP1 and NFP files still load. The fit is
+  configurable — **Stretch**, **Fill**, **Fit**, **Center** or **Tile** —
+  in Settings
 - **Accent colour**: the standard blue behind window bars, buttons, the
   Start menu and taskbar highlights can be changed to any `#RRGGBB` hex
   colour in Settings — the family's darker/lighter shades (hover, pressed,
@@ -219,13 +233,26 @@ exactly like re-running the installer.
   bar or taskbar button (Minimise / Maximize / Close)
 - Icon views: Large / Medium / Small icons (View menu), plus Sort by Name
 - Taskbar with Start menu, running-window buttons and a live clock
-  (12/24-hour, optional seconds); the power/fabric link is sampled every
-  5 seconds instead of every tick
+  (12/24-hour, optional seconds); it can sit at the **top or bottom**, and the
+  power/fabric link is sampled every 5 seconds instead of every tick
 - **Boot splash**: a themed progress panel appears as soon as graphics mode
   and the palette are ready, and steps through modules, apps, the wallpaper
   and the first desktop frame — a photo wallpaper no longer looks like a
   crashed boot while it decodes
-- Light and Dark themes, applied instantly to the whole palette
+- **Notifications instead of forced windows**: background work (boot
+  recovery, Paint's **Wall** command, and anything an app reports) posts a
+  toast in the corner and an entry in the tray's action centre. Nothing grabs
+  focus or opens a window over what you are doing
+- **Clipboard**: one shared slot for text or file paths. `Ctrl+C` / `Ctrl+X` /
+  `Ctrl+V` are routed to the focused app's `copy` / `cut` / `paste`; Files
+  copies folders recursively, moves on cut and pastes into the open folder,
+  while Notepad copies and pastes whole lines
+- Light, Dark and **High Contrast** themes, applied instantly to the whole
+  palette; high contrast uses a black-chrome, white-ink, yellow-selection
+  palette for readability
+- **Accessibility and comfort**: UI density (Slim / Normal / Roomy), reduced
+  motion, high contrast, keyboard-reachable core actions and a Help app with
+  a searchable topic list and the full shortcut sheet (`F1`)
 
 **Window manager**
 
@@ -233,6 +260,13 @@ exactly like re-running the installer.
 - Minimise / maximise / close title-bar buttons, double-click title to maximise,
   right-click the title bar for the window menu
 - Focus follows click, z-order raise, cascading placement
+- **Keyboard window management**: `Alt+Tab` cycles windows, `Alt+Left` /
+  `Alt+Right` snap to the work-area halves, `Alt+Up` maximizes, `Alt+Down`
+  restores or minimizes, `Alt+M` minimizes, `Alt+Q` closes, `Alt+D` shows the
+  desktop, `Alt+N` opens the action centre, `Ctrl+Esc` opens the Start menu
+  and `F1` opens Help
+- Each app's last size and position is remembered and restored when it is
+  opened again, within the current work area
 - Crashed apps are caught and shown as a crashed window instead of killing the OS
 - Drag and move redraws are coalesced to one frame per 0.03 s, so a fast
   mouse cannot queue up a redraw storm; clicks, keys and releases still
@@ -269,27 +303,52 @@ exactly like re-running the installer.
   power cut lost the live file, trims `/ccwin/last-error.log` to 32 KB, caps
   `/ccwin/cache` at 128 KB (oldest first) and removes stale `.new` and update
   staging files left by an interruption
-- **Small install**: the minified release is **341 KB full**, **209 KB
-  standard** and **140 KB core** (69 KB of standard apps, 132 KB of extras),
-  down from 594 KB of readable source. CWP2 pictures, runtime picture caches
-  and an on-demand PNG/JPEG/WebP decoder keep it there, with no change to the
-  app contract
+- **Small install**: the minified release is **318 KB full**, **202 KB with
+  the standard apps** and **127 KB core** (75 KB of standard apps, 116 KB of
+  extras), down from 594 KB of readable source. CWP2 pictures, runtime
+  picture caches and an on-demand PNG/JPEG/WebP decoder keep it there, with
+  no change to the app contract
 
 **Apps**
 
 | App | Notes |
 | --- | --- |
-| **Files** | Browse the filesystem, open folders, navigate with Backspace, F5 refresh, Delete removes, Enter opens; double-click a `.lua` runs it (a CC-Windows program gets its own window, anything else runs in the Console); right-click a row for Open / Open in Notepad / Create link / Run on ▸ peer / Delete, and drag a file or folder onto a folder to move it there |
+| **Files** | Browse the filesystem, open folders, navigate with Backspace, F5 refresh, F2 rename, Delete removes, Enter opens; double-click a `.lua` runs it (a CC-Windows program gets its own window, anything else runs in the Console); right-click a row for Open / Open in Notepad / Create link / Cut / Copy / Paste / Run on ▸ peer / Delete / Properties, and drag a file or folder onto a folder to move it there. `Ctrl+C` / `Ctrl+X` / `Ctrl+V` copy, cut and paste recursively |
 | **Console** | A real CraftOS shell in a window. The shell runs in its own coroutine against a custom terminal object; only the focused console receives events, and the global `term` redirect follows focus |
-| **Notepad** | Text editor with cursor movement, Home/End, Tab, Ctrl shortcuts, save dialogs |
-| **Paint** | Pencil, Line, Box, Fill, Erase, Pick (P/L/B/F/E/I); 48-colour palette; single-level undo; load/save images |
-| **Settings** | Theme plus an **Accent** hex colour (the blue of window bars, buttons, Start menu and taskbar highlights), wallpaper (**Image** — pick any `.nfp` or `.cwp` picture (CWP1 or CWP2), or any `.png` / `.jpg` / `.jpeg` / `.webp` image, saved on the computer; the built-in images are in `/ccwin/images` — or **Solid** in any `#RRGGBB` hex colour), clock format; persisted atomically to `/ccwin/settings.cfg` |
+| **Notepad** | Text editor with cursor movement, Home/End, Tab, undo/redo, find (`Ctrl+F`, `F3`), line-based copy/cut/paste, save dialogs |
+| **Paint** | Pencil, Line, Box, Fill, Erase, Pick (P/L/B/F/E/I); 48-colour palette; single-level undo; load/save images; **Wall** saves the canvas and makes it the wallpaper |
+| **Settings** | Two pages: theme (Light / Dark / High Contrast), an **Accent** hex colour, wallpaper (**Image** — any `.nfp` / `.cwp` picture or `.png` / `.jpg` / `.jpeg` / `.webp` image, the built-in images are in `/ccwin/images` — or **Solid** in any `#RRGGBB` colour), fit mode, clock format, taskbar side, density, reduced motion and a reset. Everything persists atomically to `/ccwin/settings.cfg` |
+| **Help** | Searchable topics and a shortcut sheet; opened with `F1` or from the Start menu/desktop |
 | **System** | Computer ID, label, OS version, free/total disk space, peripheral list, plus the **OS updater**: *Check for updates* compares `/ccwin/version` with GitHub and *Install update* replaces the system files that changed |
 | **Browser** | Small HTML browser: `http.request` fetches (the answer arrives via `feed`), headings, lists, tables, quotes, code and buttons lay out like a real page, only the visible lines are drawn, back/forward history, and `file://` opens folders and text files |
 
 **Dialogs** — message boxes, confirmation prompts and file open/save pickers are
 implemented centrally in `core/dialogs.lua`; right-click context menus live in
 `core/menu.lua`.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `F1` | Open Help (searchable topics and this sheet) |
+| `Alt+Tab` | Cycle through open windows |
+| `Alt+Left` / `Alt+Right` | Snap the focused window to the left/right half |
+| `Alt+Up` | Maximize the focused window |
+| `Alt+Down` | Restore a maximized/snapped window, or minimize it |
+| `Alt+M` / `Alt+Q` | Minimize / close the focused window |
+| `Alt+D` | Show the desktop, or bring the minimized windows back |
+| `Alt+N` | Open or close the action centre |
+| `Ctrl+Esc` | Open or close the Start menu |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste in the focused app |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo in Notepad |
+| `Ctrl+F` / `F3` | Find / find next in Notepad |
+| `F2` / `Delete` | Rename / delete the selected desktop icon or Files row |
+| `F5` | Refresh the Files listing |
+| `Backspace` | Go up one folder in Files |
+| `Enter` / `Escape` | Confirm / cancel the focused dialog |
+
+In the Start menu and action centre, `Up` / `Down` move the selection and
+`Enter` activates it; `Escape` closes either one.
 
 ## Desktop shortcuts
 

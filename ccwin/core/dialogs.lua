@@ -59,6 +59,8 @@ function dialogs.open(win, spec)
     if spec.type == "prompt" then
         spec.field = widgets.newField(spec.initial or "")
         spec.focus = true
+    elseif spec.type == "confirm" then
+        spec.hot = 1
     elseif spec.type == "file" then
         spec.path = spec.path or "/"
         spec.offset = 0
@@ -127,7 +129,8 @@ function dialogs.draw(win, dc)
         for i, label in ipairs(spec.buttons or { "OK" }) do
             local r = { bx, by, BTN_W, BTN_H }
             spec.btnRects[i] = r
-            drawButton(dc, r[1], r[2], r[3], label, i == 1, spec.hot == i)
+            drawButton(dc, r[1], r[2], r[3], label, i == (spec.hot or 1),
+                spec.hot == i)
             bx = bx + BTN_W + 6
         end
 
@@ -301,8 +304,23 @@ function dialogs.key(win, key)
         if spec.onCancel then spec.onCancel() end
         return true
     end
-    if spec.type == "prompt" then
-        if key == keys.enter then
+    if spec.type == "confirm" then
+        local n = #(spec.buttons or { "OK" })
+        if n < 1 then n = 1 end
+        if key == keys.left or key == keys.up then
+            spec.hot = ((spec.hot or 1) - 2) % n + 1
+        elseif key == keys.right or key == keys.down or key == keys.tab then
+            spec.hot = ((spec.hot or 1) % n) + 1
+        elseif key == keys.enter or key == keys.numPadEnter then
+            local pick = spec.hot or 1
+            dialogs.close(win)
+            if spec.onResult then spec.onResult(pick) end
+            return true
+        end
+        win.dirty = true
+        return true
+    elseif spec.type == "prompt" then
+        if key == keys.enter or key == keys.numPadEnter then
             local text = spec.field.text
             dialogs.close(win)
             if spec.onSubmit then spec.onSubmit(text) end
@@ -310,7 +328,7 @@ function dialogs.key(win, key)
         end
         return widgets.fieldKey(spec.field, key)
     elseif spec.type == "file" then
-        if key == keys.enter then
+        if key == keys.enter or key == keys.numPadEnter then
             pick(spec, win)
             return true
         elseif key == keys.up and (spec.selected or 1) > 1 then
@@ -319,6 +337,12 @@ function dialogs.key(win, key)
             return true
         elseif key == keys.down and (spec.selected or 0) < #spec.items then
             spec.selected = (spec.selected or 0) + 1
+            win.dirty = true
+            return true
+        elseif key == keys.backspace then
+            spec.path = fs.getDir(spec.path)
+            if spec.path == "" then spec.path = "/" end
+            refreshListing(spec)
             win.dirty = true
             return true
         end

@@ -8,6 +8,7 @@
 dist/ccwin/startup.lua /startup.lua
 dist/ccwin/main.lua /ccwin/main.lua
 dist/ccwin/core/backdrop.lua /ccwin/core/backdrop.lua
+dist/ccwin/core/clipboard.lua /ccwin/core/clipboard.lua
 dist/ccwin/core/dialogs.lua /ccwin/core/dialogs.lua
 dist/ccwin/core/desktop.lua /ccwin/core/desktop.lua
 dist/ccwin/core/fabric.lua /ccwin/core/fabric.lua
@@ -18,6 +19,7 @@ dist/ccwin/core/icons.lua /ccwin/core/icons.lua
 dist/ccwin/core/image.lua /ccwin/core/image.lua
 dist/ccwin/core/loading.lua /ccwin/core/loading.lua
 dist/ccwin/core/menu.lua /ccwin/core/menu.lua
+dist/ccwin/core/notify.lua /ccwin/core/notify.lua
 dist/ccwin/core/picture.lua /ccwin/core/picture.lua
 dist/ccwin/core/programs.lua /ccwin/core/programs.lua
 dist/ccwin/core/storage.lua /ccwin/core/storage.lua
@@ -29,6 +31,7 @@ dist/ccwin/apps/browser.lua /ccwin/apps/browser.lua
 dist/ccwin/apps/console.lua /ccwin/apps/console.lua
 dist/ccwin/apps/editor.lua /ccwin/apps/editor.lua
 dist/ccwin/apps/explorer.lua /ccwin/apps/explorer.lua
+dist/ccwin/apps/help.lua /ccwin/apps/help.lua
 dist/ccwin/apps/paint.lua /ccwin/apps/paint.lua
 dist/ccwin/apps/settings.lua /ccwin/apps/settings.lua
 dist/ccwin/apps/system.lua /ccwin/apps/system.lua

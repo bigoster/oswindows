@@ -7,7 +7,7 @@ app.icon = "folder"
 app.defaultSize = { 260, 170 }
 
 local widgets, icons, dialogs, theme, C
-local state
+local state, clipboard
 
 local ROW_H = 13
 local TOOLBAR_H = 20
@@ -38,6 +38,7 @@ function app.create(win, opts, ctx)
     widgets, icons, dialogs = ctx.widgets, ctx.icons, ctx.dialogs
     theme, C = ctx.theme, ctx.theme.C
     state = ctx.state
+    clipboard = ctx.clipboard
 
     local self = {
         path = (opts and opts.path) or HOME,
@@ -90,7 +91,6 @@ function app.create(win, opts, ctx)
             if state.save then state.save() end
         end
     end
-    self.navigate = navigate
 
     local function isBinary(path)
         local f = fs.open(path, "r")
@@ -163,7 +163,10 @@ function app.create(win, opts, ctx)
         pushHistory(path)
         realNavigate(path)
     end
-    self.navigate = navigate
+    function self:navigate(path)
+        navigate(path)
+        return self
+    end
 
     -- seed history
     history[1] = self.path
@@ -372,9 +375,155 @@ function app.create(win, opts, ctx)
         })
     end
 
+    local function selectedItem()
+        if self.selected and self.items[self.selected] then
+            return self.items[self.selected]
+        end
+    end
+
+    --- A destination name in `dir` that does not exist yet, keeping the
+    --- extension where there is one.
+    local function freeTarget(dir, name)
+        local base, ext = name:match("^(.*)(%.[^%.]+)$")
+        base, ext = base or name, ext or ""
+        local target = fs.combine(dir, name)
+        local n = 2
+        while fs.exists(target) and n < 500 do
+            target = fs.combine(dir, string.format("%s (%d)%s", base, n, ext))
+            n = n + 1
+        end
+        return target
+    end
+
+    --- Recursive copy: folders are recreated, files are copied byte for
+    --- byte (fs.copy where the filesystem has it, read/write otherwise).
+    local function copyPath(src, dst)
+        if fs.isDir(src) then
+            local ok = pcall(fs.makeDir, dst)
+            if not ok then return false end
+            local listed, list = pcall(fs.list, src)
+            if listed then
+                for _, name in ipairs(list) do
+                    if not copyPath(fs.combine(src, name), fs.combine(dst, name)) then
+                        return false
+                    end
+                end
+            end
+            return true
+        end
+        local ok = pcall(fs.copy, src, dst)
+        if ok then return true end
+        local input = fs.open(src, "rb") or fs.open(src, "r")
+        if not input then return false end
+        local data = input.readAll()
+        input.close()
+        local output = fs.open(dst, "wb") or fs.open(dst, "w")
+        if not output then return false end
+        output.write(data)
+        output.close()
+        return true
+    end
+
+    function self:copy()
+        local item = selectedItem()
+        if not item or not clipboard then return false end
+        clipboard.copyFiles({ item.path }, false)
+        self.status = "Copied " .. item.name
+        win.dirty = true
+        return true
+    end
+
+    function self:cut()
+        local item = selectedItem()
+        if not item or not clipboard then return false end
+        clipboard.copyFiles({ item.path }, true)
+        self.status = "Cut " .. item.name
+        win.dirty = true
+        return true
+    end
+
+    function self:paste()
+        if not clipboard then return false end
+        local paths, cut = clipboard.files()
+        if not paths or #paths == 0 then return false end
+        local done, failed = 0, 0
+        for _, src in ipairs(paths) do
+            if fs.exists(src) then
+                local dst = fs.combine(self.path, fs.getName(src))
+                local inside = dst == src or dst:find(src .. "/", 1, true) == 1
+                if cut and dst == src then
+                    done = done + 1
+                elseif inside then
+                    failed = failed + 1
+                else
+                    if not cut or fs.exists(dst) then
+                        dst = freeTarget(self.path, fs.getName(src))
+                    end
+                    local ok
+                    if cut then
+                        ok = pcall(fs.move, src, dst)
+                    else
+                        ok = copyPath(src, dst)
+                    end
+                    if ok then done = done + 1 else failed = failed + 1 end
+                end
+            end
+        end
+        if cut then clipboard.clear() end
+        self.status = "Pasted " .. done .. " item(s)"
+        if failed > 0 then self.status = self.status .. ", " .. failed .. " failed" end
+        refresh()
+        return true
+    end
+
+    function self:rename()
+        local item = selectedItem()
+        if not item then return false end
+        dialogs.open(win, {
+            type = "prompt",
+            title = "Rename",
+            label = "New name:",
+            initial = item.name,
+            onSubmit = function(text)
+                text = (text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                if text == "" or text == item.name or text:find("[/\\]") then
+                    return
+                end
+                local dst = fs.combine(fs.getDir(item.path), text)
+                if fs.exists(dst) then
+                    self.status = "A file with that name already exists"
+                else
+                    local ok, err = pcall(fs.move, item.path, dst)
+                    self.status = ok and "" or ("Error: " .. tostring(err))
+                    refresh()
+                end
+                win.dirty = true
+            end,
+        })
+        return true
+    end
+
+    function self:properties()
+        local item = selectedItem()
+        if not item then return false end
+        local size = "Folder"
+        if not item.isDir then
+            local ok, sz = pcall(fs.getSize, item.path)
+            size = ok and widgets.formatBytes(sz) or "unknown size"
+        end
+        dialogs.open(win, {
+            type = "confirm",
+            title = "Properties",
+            message = item.name .. "\n" .. item.path
+                .. "\nType: " .. (item.isDir and "Folder" or "File")
+                .. "\nSize: " .. size,
+            buttons = { "OK" },
+        })
+        return true
+    end
+
     --- Drop a shortcut to this item on the desktop.
-    local function createLink(item)
-        if not ctx.shortcuts or not ctx.shortcuts.create then
+    local function createLink(item)        if not ctx.shortcuts or not ctx.shortcuts.create then
             self.status = "Shortcuts are not available"
             win.dirty = true
             return
@@ -437,6 +586,12 @@ function app.create(win, opts, ctx)
                     ctx.launch("editor", { path = item.path })
                 end,
             }
+        end
+        if clipboard and clipboard.files() then
+            items[#items + 1] = { sep = true }
+            items[#items + 1] = { label = "Paste",
+                onPick = function() self:paste() end }
+            items[#items + 1] = { sep = true }
         end
         items[#items + 1] = { label = "Create link", icon = "file",
                               onPick = function() createLink(item) end }
@@ -623,6 +778,8 @@ function app.create(win, opts, ctx)
         if key == keys.f5 then
             refresh()
             return true
+        elseif key == keys.f2 then
+            return self:rename()
         elseif key == keys.delete and self.selected and self.items[self.selected] then
             askDelete(self.items[self.selected])
             return true

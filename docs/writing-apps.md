@@ -261,6 +261,8 @@ Called once per window. **Must return the instance table** (conventionally
   | `ctx.apps` | table of all loaded app modules, keyed by id |
   | `ctx.menu` | right-click context menus (section 10) |
   | `ctx.storage` | atomic file writes, size caps and the OS error log |
+  | `ctx.clipboard` | the shared text/file clipboard (`copyText`, `copyFiles`, `text`, `files`, `pasteText`) |
+  | `ctx.notify` | post a toast/action-centre entry with `notify.push { title, message, icon, timeout }`; `0` keeps it up |
   | `ctx.picture` | NFP / CWP1 / CWP2 picture codec (`decode`, `encode`, `readFile`) |
   | `ctx.image` | PNG / JPEG / WebP decoder, loaded on first use |
   | `ctx.shortcuts.create(spec)` | drop a shortcut on the desktop (see below) |
@@ -299,12 +301,36 @@ Every callback is optional. `x, y` are always **client-relative pixels**
 | `key` | `key` | the **focused** window | `keys.*` constants |
 | `key_up` | `key` | the **focused** window | use it to track Ctrl/Shift yourself |
 | `char` | `ch` | the **focused** window | printable characters; `paste` is expanded into `char` calls for you |
+| `copy` / `cut` / `paste` | — | the **focused** window | `Ctrl+C` / `Ctrl+X` / `Ctrl+V`; the window manager only calls them when you define them |
 | `timer` | `id` | **every** window | compare `id` against your own timer ids |
 | `feed` | `ev` | **every** window | raw broadcast event; `ev[1]` is the name, payload starts at `ev[2]` |
 | `close` | — | that window | called before removal; cancel your timers here |
 
 Return values are ignored by the window manager, so returning `true` is a
 convention for "I handled it", not a requirement.
+
+### Clipboard and notifications
+
+`Ctrl+C` / `Ctrl+X` / `Ctrl+V` never reach `key`; the window manager turns
+them into `copy` / `cut` / `paste` calls on the focused window. An app opts in
+by defining those methods and using `ctx.clipboard` — `copyText(text)` /
+`copyFiles(paths, cut)` to fill the shared slot, `text()` / `files()` to read
+it, and `pasteText()` when pasting into a text field. The methods are only
+called when they exist, so apps without a clipboard keep working unchanged.
+
+Background work should report through `ctx.notify.push` rather than opening a
+window over the user's work:
+
+```lua
+ctx.notify.push {
+    title = "Download finished",
+    message = "landscape.cwp is ready",
+    timeout = 6,          -- seconds; 0 keeps the toast up
+}
+```
+
+The toast stacks above the taskbar; the bell in the tray shows the unread
+count and `Alt+N` (or a click) opens the action centre.
 
 ### The `self.dirty` shortcut
 

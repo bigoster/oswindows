@@ -7,8 +7,9 @@ local wm = {}
 local gfx, theme, widgets, dialogs, icons, menu, C
 local apps, state, desktop, fabric, programs
 local storage, picture, image
-local hash, update
+local hash, update, notify, clipboard
 local rootDC
+local settings
 
 local rep, sub, char = string.rep, string.sub, string.char
 local min, max, floor = math.min, math.max, math.floor
@@ -54,6 +55,8 @@ wm.BORDER = BORDER
 wm.TASKBAR_H = TASKBAR_H
 wm.dirty = true
 
+local BAR_HEIGHTS = { compact = 15, normal = 17, comfortable = 19 }
+
 function wm.attach(d)
     gfx, theme, widgets, dialogs, icons = d.gfx, d.theme, d.widgets, d.dialogs, d.icons
     menu = d.menu
@@ -63,6 +66,7 @@ function wm.attach(d)
     programs = d.programs
     storage, picture, image = d.storage, d.picture, d.image
     hash, update = d.hash, d.update
+    notify, clipboard = d.notify, d.clipboard
     rootDC = gfx.newDC(0, 0, gfx.size())
 end
 
@@ -72,9 +76,33 @@ function wm.setDesktop(d) desktop = d end
 -- geometry
 ---------------------------------------------------------------------------
 
+function wm.taskbarPosition()
+    return settings and settings.taskbarPosition == "top" and "top" or "bottom"
+end
+
+--- Rectangle occupied by the taskbar, in screen coordinates.
+function wm.taskbarRect()
+    local W, H = gfx.size()
+    local h = wm.TASKBAR_H
+    if wm.taskbarPosition() == "top" then return 0, 0, W, h end
+    return 0, H - h, W, h
+end
+
+--- Work area: x, y, width, height. The taskbar takes one screen edge.
 function wm.desktopArea()
     local W, H = gfx.size()
-    return 0, 0, W, H - TASKBAR_H
+    local h = wm.TASKBAR_H
+    if wm.taskbarPosition() == "top" then
+        return 0, h, W, H - h
+    end
+    return 0, 0, W, H - h
+end
+
+--- True when a screen rectangle reaches the taskbar.
+function wm.touchesBar(y, h)
+    local W, H = gfx.size()
+    if wm.taskbarPosition() == "top" then return y < wm.TASKBAR_H end
+    return y + h > H - wm.TASKBAR_H
 end
 
 local function clampSizes(win)
@@ -103,6 +131,27 @@ local function layout(win)
     if win.instance and win.instance.resize and resized then
         wm.call(win, "resize", dc.w, dc.h)
     end
+end
+
+--- Apply the taskbar and density settings. Called at boot and whenever
+--- Settings changes something; windows are re-clamped around the new
+--- work area so a bar moved to the top cannot cover them.
+function wm.configure(s)
+    settings = s
+    local h = BAR_HEIGHTS[s and s.uiDensity or "normal"] or TASKBAR_H
+    if wm.TASKBAR_H ~= h then
+        wm.TASKBAR_H = h
+        TASKBAR_H = h
+    end
+    for _, win in ipairs(windows) do
+        if win.state == "max" then
+            local x, y, aw, ah = wm.desktopArea()
+            win.x, win.y, win.w, win.h = x, y, aw, ah
+        end
+        clampSizes(win)
+        layout(win)
+    end
+    wm.dirty = true
 end
 
 local function titleButtons(win)
@@ -180,7 +229,7 @@ function wm.create(appId, opts)
         if not app then error("unknown app: " .. tostring(appId), 2) end
     end
 
-    local _, _, aw, ah = wm.desktopArea()
+    local dx, dy, aw, ah = wm.desktopArea()
     local size = app.defaultSize or { math.floor(aw * 0.6), math.floor(ah * 0.6) }
     local win = {
         id = nextId,
@@ -199,14 +248,24 @@ function wm.create(appId, opts)
     }
     nextId = nextId + 1
 
-    -- cascade placement
+    -- cascade placement, unless this app has a remembered last position
     local step = 14
     local ox = 18 + (cascade % 6) * step
     local oy = 12 + (cascade % 6) * step
     cascade = cascade + 1
     if ox + win.w > aw then ox = math.max(0, aw - win.w) end
     if oy + win.h > ah then oy = math.max(0, ah - win.h) end
-    win.x, win.y = ox, oy
+    local saved = settings and settings.windowGeometry
+        and settings.windowGeometry[appId]
+    if type(saved) == "table" and type(saved[1]) == "number" then
+        local sw, sh = saved[3] or win.w, saved[4] or win.h
+        win.w = math.min(math.max(MIN_W, sw), aw)
+        win.h = math.min(math.max(MIN_H, sh), ah)
+        win.x = math.min(math.max(dx, saved[1]), dx + aw - win.w)
+        win.y = math.min(math.max(dy, saved[2]), dy + ah - win.h)
+    else
+        win.x, win.y = dx + ox, dy + oy
+    end
     clampSizes(win)
     layout(win)
 
@@ -224,8 +283,31 @@ function wm.create(appId, opts)
     return win
 end
 
+--- Remember the normal geometry of an app so the next window opens in
+--- the same place. Maximised/snapped windows keep the geometry they had
+--- before the snap (prev), which is what should be restored on reopen.
+function wm.remember(win)
+    if not win or not state or not state.settings then return end
+    local s = win.state == "normal" and win or nil
+    local g
+    if s then
+        g = { s.x, s.y, s.w, s.h }
+    elseif win.prev and win.state == "max" then
+        g = { win.prev.x, win.prev.y, win.prev.w, win.prev.h }
+    end
+    if not g then return end
+    local map = state.settings.windowGeometry
+    if type(map) ~= "table" then
+        map = {}
+        state.settings.windowGeometry = map
+    end
+    map[win.appId] = g
+    if state.save then pcall(state.save) end
+end
+
 function wm.close(win)
     if not win then return end
+    wm.remember(win)
     if win.instance and win.instance.close then
         pcall(win.instance.close, win.instance)
     end
@@ -253,16 +335,95 @@ function wm.maximize(win)
     if win.state == "max" then
         local prev = win.prev
         win.state = "normal"
+        win.snapped = nil
         if prev then win.x, win.y, win.w, win.h = prev.x, prev.y, prev.w, prev.h end
         clampSizes(win)
     else
-        local _, _, aw, ah = wm.desktopArea()
+        local ax, ay, aw, ah = wm.desktopArea()
         win.prev = { x = win.x, y = win.y, w = win.w, h = win.h }
-        win.x, win.y, win.w, win.h = 0, 0, aw, ah
+        win.x, win.y, win.w, win.h = ax, ay, aw, ah
         win.state = "max"
+        win.snapped = nil
     end
     layout(win)
     wm.focus(win)
+    wm.dirty = true
+end
+
+--- Restore a maximised or snapped window to the geometry it had before.
+function wm.unmaximize(win)
+    if win.state ~= "max" and not win.snapped then return false end
+    local prev = win.prev
+    win.state = "normal"
+    win.snapped = nil
+    if prev then win.x, win.y, win.w, win.h = prev.x, prev.y, prev.w, prev.h end
+    clampSizes(win)
+    layout(win)
+    wm.focus(win)
+    wm.dirty = true
+    return true
+end
+
+--- Snap to half the work area (side = "left" or "right"), or fill it.
+function wm.snap(win, side)
+    if not win then return end
+    local ax, ay, aw, ah = wm.desktopArea()
+    if win.state ~= "normal" and not win.snapped then
+        win.prev = win.prev or { x = win.x, y = win.y, w = win.w, h = win.h }
+    elseif win.state == "normal" and not win.snapped then
+        win.prev = { x = win.x, y = win.y, w = win.w, h = win.h }
+    end
+    if side == "up" then
+        win.state = "max"
+        win.snapped = nil
+        win.x, win.y, win.w, win.h = ax, ay, aw, ah
+    else
+        win.state = "normal"
+        win.snapped = side
+        win.w = math.max(MIN_W, math.floor(aw / 2))
+        win.h = ah
+        win.x = (side == "right") and (ax + aw - win.w) or ax
+        win.y = ay
+    end
+    layout(win)
+    wm.focus(win)
+    wm.dirty = true
+end
+
+--- Alt+Tab: focus the next/previous visible window, wrapping around.
+-- `dir` is 1 or -1. Minimised windows are restored when they come up.
+function wm.cycle(dir)
+    local list = {}
+    for _, win in ipairs(windows) do
+        if win.state ~= "min" then list[#list + 1] = win end
+    end
+    if #list == 0 then
+        for _, win in ipairs(windows) do list[#list + 1] = win end
+    end
+    if #list == 0 then return end
+    local at = 0
+    for i, win in ipairs(list) do
+        if win == focused then at = i break end
+    end
+    if at == 0 then at = (#dir > 0) and 0 or 1 end
+    local nextWin = list[((at - 1 + dir) % #list) + 1]
+    if nextWin.state == "min" then wm.restore(nextWin) else wm.focus(nextWin) end
+end
+
+--- Alt+D: minimise everything, or bring it all back.
+function wm.showDesktop()
+    local any = false
+    for _, win in ipairs(windows) do
+        if win.state ~= "min" then any = true break end
+    end
+    for _, win in ipairs(windows) do
+        if any then
+            if win.state ~= "min" then win.state = "min" end
+        elseif win.state == "min" then
+            win.state = "normal"
+        end
+    end
+    refocusTop()
     wm.dirty = true
 end
 
@@ -335,6 +496,8 @@ function wm.context()
             -- SHA-256 and the transactional update helpers (System app).
             hash = hash,
             update = update,
+            notify = notify,
+            clipboard = clipboard,
             launch = function(appId, opts) return wm.create(appId, opts) end,
             -- The context is built before setDesktop runs, so this closure
             -- reads the upvalue lazily. Explorer uses it for "Create link".
@@ -550,9 +713,10 @@ local function partialRender(x, y, w, h)
             blitWindow(win)
         end
     end
-    if y + h > H - wm.TASKBAR_H then
+    if wm.touchesBar(y, h) then
         desktop.drawFront(rootDC)
     end
+    if notify and notify.visible() then notify.draw(rootDC) end
     gfx.resetClip()
     return true
 end
@@ -570,6 +734,7 @@ function wm.render()
     if not wm.dirty and #damage > 0 then
         local can = desktop and desktop.restoreRect ~= nil
         if can and menu and menu.isOpen and menu.isOpen() then can = false end
+        if can and notify and notify.visible() then can = false end
         if can and desktop.canPartial and not desktop.canPartial() then can = false end
         if can then
             for i = 1, #windows do
@@ -627,6 +792,7 @@ function wm.render()
         end
     end
     if desktop then desktop.drawFront(rootDC) end
+    if notify and notify.visible() then notify.draw(rootDC) end
     -- Context menus float above everything, including the taskbar.
     if menu then menu.draw(rootDC) end
     gfx.present()
@@ -681,6 +847,12 @@ end
 
 local function onMouseDown(x, y, button, double)
     state.pointer.x, state.pointer.y = x, y
+
+    -- Toasts and the action centre float above every other layer.
+    if notify and notify.click(x, y, button) then
+        wm.dirty = true
+        return
+    end
 
     -- An open context menu owns the mouse until it is dismissed; the click
     -- is swallowed either way, so nothing underneath reacts to it.
@@ -749,6 +921,7 @@ local function onMouseUp(x, y, button)
         drag = nil
         clampSizes(win)
         layout(win)
+        wm.remember(win)
         wm.dirty = true
         return
     end
@@ -770,13 +943,13 @@ local function onMouseDrag(x, y, button)
         local win = drag.win
         local oldX, oldY, oldW, oldH = win.x, win.y, win.w, win.h
         if drag.mode == "move" then
-            local _, _, aw, ah = wm.desktopArea()
+            local ax, ay, aw, ah = wm.desktopArea()
             win.x = x - drag.offX
             win.y = y - drag.offY
-            if win.y < 0 then win.y = 0 end
-            if win.y > ah - TITLE_H then win.y = ah - TITLE_H end
-            if win.x < -win.w + 40 then win.x = -win.w + 40 end
-            if win.x > aw - 40 then win.x = aw - 40 end
+            if win.y < ay then win.y = ay end
+            if win.y > ay + ah - TITLE_H then win.y = ay + ah - TITLE_H end
+            if win.x < ax - win.w + 40 then win.x = ax - win.w + 40 end
+            if win.x > ax + aw - 40 then win.x = ax + aw - 40 end
         else
             win.w = drag.w0 + (x - drag.startX)
             win.h = drag.h0 + (y - drag.startY)
@@ -819,6 +992,69 @@ local function onMouseScroll(dir, x, y)
     end
 end
 
+---------------------------------------------------------------------------
+-- keyboard shortcuts
+--
+-- CC:Tweaked delivers modifier keys as ordinary key events, so the shell
+-- tracks Ctrl/Alt itself and turns the combinations every desktop user
+-- expects into actions. Focused apps still see the plain keys, never the
+-- combinations, so a text editor's own Ctrl+S keeps working.
+---------------------------------------------------------------------------
+
+local heldCtrl, heldAlt = false, false
+
+local function isModifier(k)
+    return k == keys.leftCtrl or k == keys.rightCtrl
+        or k == keys.leftAlt or k == keys.rightAlt
+        or k == keys.leftShift or k == keys.rightShift
+end
+
+local function updateMods(k, down)
+    if k == keys.leftCtrl or k == keys.rightCtrl then heldCtrl = down end
+    if k == keys.leftAlt or k == keys.rightAlt then heldAlt = down end
+end
+
+local function altShortcut(k)
+    local win = focused
+    if k == keys.tab then
+        wm.cycle(1)
+    elseif k == keys.left then
+        if win then wm.snap(win, "left") end
+    elseif k == keys.right then
+        if win then wm.snap(win, "right") end
+    elseif k == keys.up then
+        if win then wm.maximize(win) end
+    elseif k == keys.down then
+        if win and not wm.unmaximize(win) then wm.minimize(win) end
+    elseif k == keys.q then
+        wm.close(win)
+    elseif k == keys.m then
+        if win then wm.minimize(win) end
+    elseif k == keys.d then
+        wm.showDesktop()
+    elseif k == keys.n and notify then
+        notify.toggle()
+    else
+        return false
+    end
+    wm.dirty = true
+    return true
+end
+
+local function clipboardShortcut(k)
+    local win = focused
+    if not win or win.crashed or win.dialog or not win.instance then return false end
+    local method
+    if k == keys.c then method = "copy"
+    elseif k == keys.x then method = "cut"
+    elseif k == keys.v then method = "paste"
+    else return false end
+    if not win.instance[method] then return false end
+    wm.call(win, method)
+    wm.dirty = true
+    return true
+end
+
 --- Feed a queued event into the shell.
 function wm.handle(ev)
     local name = ev[1]
@@ -834,20 +1070,37 @@ function wm.handle(ev)
         onMouseScroll(ev[2], ev[3], ev[4])
         wm.dirty = true
     elseif name == "key" then
-        if menu and menu.isOpen() and menu.key(ev[2]) then
+        local k = ev[2]
+        updateMods(k, true)
+        if notify and notify.isOpen() and notify.key(k) then
+            -- the action centre is modal
+        elseif menu and menu.isOpen() and menu.key(k) then
             -- consumed by the open menu
-        elseif desktop and desktop.dialogOpen() and desktop.key(ev[2]) then
+        elseif desktop and desktop.dialogOpen() and desktop.key(k) then
             -- consumed by a modal desktop dialog
+        elseif k == keys.f1 and apps.help then
+            if desktop and desktop.closeMenus then desktop.closeMenus() end
+            wm.create("help")
+        elseif heldCtrl and k == keys.escape and desktop
+            and desktop.toggleStartMenu then
+            desktop.toggleStartMenu()
+        elseif heldAlt and not isModifier(k) and altShortcut(k) then
+            -- consumed by a shell shortcut
+        elseif desktop and desktop.isStartMenuOpen and desktop.isStartMenuOpen()
+            and desktop.startKey and desktop.startKey(k) then
+            -- keyboard navigation in the Start menu
+        elseif heldCtrl and clipboardShortcut(k) then
+            -- copy/cut/paste went to the focused app
         else
             local win = focused
             if win then
                 if win.dialog then
-                    dialogs.key(win, ev[2])
+                    dialogs.key(win, k)
                 elseif not win.crashed then
-                    wm.call(win, "key", ev[2])
+                    wm.call(win, "key", k)
                 end
             elseif desktop then
-                desktop.key(ev[2])
+                desktop.key(k)
             end
         end
         wm.dirty = true
@@ -870,6 +1123,7 @@ function wm.handle(ev)
         end
         wm.dirty = true
     elseif name == "key_up" or name == "paste" then
+        if name == "key_up" then updateMods(ev[2], false) end
         if menu and menu.isOpen() then
             -- menus swallow typing
         elseif desktop and desktop.dialogOpen() then
@@ -898,10 +1152,10 @@ function wm.handle(ev)
     elseif name == "term_resize" then
         gfx.resize()
         rootDC = gfx.newDC(0, 0, gfx.size())
-        local _, _, aw, ah = wm.desktopArea()
+        local ax, ay, aw, ah = wm.desktopArea()
         for _, win in ipairs(windows) do
             if win.state == "max" then
-                win.x, win.y, win.w, win.h = 0, 0, aw, ah
+                win.x, win.y, win.w, win.h = ax, ay, aw, ah
             end
             clampSizes(win)
             layout(win)

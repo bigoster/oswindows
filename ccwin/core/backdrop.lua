@@ -212,17 +212,69 @@ local function loadPicture(path, tw, th)
     return rows, w, h
 end
 
---- Nearest-neighbour stretch of a loaded picture to fill the whole screen.
-local function buildPicture(w, h, rows, iw, ih)
+--- Nearest-neighbour placement of a loaded picture on the screen.
+-- `fit` is one of the Settings values:
+--   stretch - fill the screen, ignoring the source aspect (the old look)
+--   fill    - keep the aspect ratio, crop the overflow
+--   fit     - keep the aspect ratio, letterbox
+--   center  - native size, centred
+--   tile    - repeat at native size
+local function buildPicture(w, h, rows, iw, ih, fit)
+    fit = fit or "stretch"
+    if fit == "tile" then
+        local out = {}
+        for y = 0, h - 1 do
+            local src = rows[(y % ih) + 1] or rows[1]
+            local len = #src
+            out[y + 1] = makeRow(w, function(x)
+                local sx = (x % iw) + 1
+                if sx > len then sx = len end
+                return byte(src, sx) or 0
+            end)
+        end
+        return out, h
+    end
+
+    local outW, outH, ox, oy
+    if fit == "stretch" then
+        outW, outH, ox, oy = w, h, 0, 0
+    else
+        local scale
+        if fit == "center" then
+            scale = 1
+        elseif fit == "fit" then
+            scale = math.min(w / iw, h / ih)
+        else -- "fill" and anything unrecognised
+            scale = math.max(w / iw, h / ih)
+        end
+        outW = math.max(1, math.floor(iw * scale + 0.5))
+        outH = math.max(1, math.floor(ih * scale + 0.5))
+        ox = math.floor((w - outW) / 2)
+        oy = math.floor((h - outH) / 2)
+    end
+
+    local xmap = {}
+    for x = 0, w - 1 do
+        local sx = math.floor((x - ox) * iw / outW) + 1
+        if x < ox or x >= ox + outW or sx < 1 or sx > iw then sx = nil end
+        xmap[x] = sx
+    end
+    local bg = char(C.wpNavy)
     local out = {}
     for y = 0, h - 1 do
-        local src = rows[math.min(ih - 1, math.floor(y * ih / h)) + 1] or rows[1]
-        local len = #src
-        out[y + 1] = makeRow(w, function(x)
-            local sx = math.floor(x * iw / w) + 1
-            if sx > len then sx = len end
-            return byte(src, sx) or 0
-        end)
+        local sy = math.floor((y - oy) * ih / outH) + 1
+        if y < oy or y >= oy + outH or sy < 1 or sy > ih then
+            out[y + 1] = rep(bg, w)
+        else
+            local src = rows[sy] or rows[1]
+            local len = #src
+            out[y + 1] = makeRow(w, function(x)
+                local sx = xmap[x]
+                if not sx then return C.wpNavy end
+                if sx > len then sx = len end
+                return byte(src, sx) or 0
+            end)
+        end
     end
     return out, h
 end
@@ -247,13 +299,13 @@ backdrop.DEFAULT_IMAGE = BUILT_IN.landscape
 
 --- The stored image at `path`, stretched over the screen, or nil when the
 --- file is missing or malformed.
-local function stored(path, w, h)
+local function stored(path, w, h, fit)
     if type(path) ~= "string" or path == "" then return nil end
     local ok, rows, iw, ih = pcall(loadPicture, path, w, h)
     if not ok or not rows or not iw or not ih or iw < 1 or ih < 1 then
         return nil
     end
-    return buildPicture(w, h, rows, iw, ih)
+    return buildPicture(w, h, rows, iw, ih, fit)
 end
 
 --- Build a wallpaper. Returns an array of `w`-character row strings.
@@ -271,11 +323,12 @@ local function buildUncached(w, h, settings)
 
     if kind == "picture" then
         local path = settings.wallpaperPath
+        local fit = settings.wallpaperFit
         if type(path) ~= "string" or path == "" then path = BUILT_IN.landscape end
-        local rows = stored(path, w, h)
+        local rows = stored(path, w, h, fit)
         -- a custom picture that went missing falls back to the shipped one
         if not rows and path ~= BUILT_IN.landscape then
-            rows = stored(BUILT_IN.landscape, w, h)
+            rows = stored(BUILT_IN.landscape, w, h, fit)
         end
         if rows then return rows end
         -- broken or missing everywhere: never leave the desktop bare
@@ -284,7 +337,7 @@ local function buildUncached(w, h, settings)
 
     -- The default and the two older setting names resolve to the stored
     -- images, with the procedural art of the same kind as the last resort.
-    local rows = stored(BUILT_IN[kind] or BUILT_IN.landscape, w, h)
+    local rows = stored(BUILT_IN[kind] or BUILT_IN.landscape, w, h, settings.wallpaperFit)
     if rows then return rows end
     if kind == "gradient" then return buildGradient(w, h) end
     return buildLandscape(w, h)
@@ -315,6 +368,7 @@ function backdrop.build(w, h, settings)
         if ok and type(n) == "number" then size = n end
     end
     local key = kind .. "|" .. path .. "|" .. tostring(settings.wallpaperColour)
+        .. "|" .. tostring(settings.wallpaperFit or "stretch")
         .. "|" .. size .. "|" .. w .. "x" .. h
     local hit = cache[key]
     if hit then return hit end

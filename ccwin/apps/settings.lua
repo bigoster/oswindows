@@ -17,6 +17,49 @@ local WALLPAPERS = {
     { id = "solid", label = "Solid" },
 }
 
+-- The second page. Four extra theme controls plus the desktop options
+-- that used to need a rebuild to change.
+local ACCENTS = {
+    "#0078D4", "#17756E", "#6B4FBB", "#C0392B",
+    "#2E7D32", "#D35400", "#C2185B", "#607D8B",
+}
+local FITS = {
+    { id = "stretch", label = "Stretch" },
+    { id = "fill", label = "Fill" },
+    { id = "fit", label = "Fit" },
+    { id = "center", label = "Center" },
+    { id = "tile", label = "Tile" },
+}
+local DENSITIES = {
+    { id = "compact", label = "Slim" },
+    { id = "normal", label = "Normal" },
+    { id = "comfortable", label = "Roomy" },
+}
+-- The built-in sixteen colours. Swatches cannot use them directly because
+-- the theme reserves its own slots, but they are close enough to preview a
+-- preset and are never repainted.
+local PALETTE16 = {
+    "#F0F0F0", "#F2B233", "#E57FD8", "#99B2F2",
+    "#DEDE6C", "#7FCC19", "#F2B2CC", "#4C4C4C",
+    "#999999", "#4C99B2", "#B266E5", "#3366CC",
+    "#7F664C", "#57A64E", "#CC4C4C", "#191919",
+}
+local RESET = {
+    theme = "light",
+    accentColour = "#0078D4",
+    wallpaperFit = "stretch",
+    taskbarPosition = "bottom",
+    uiDensity = "normal",
+    reduceMotion = false,
+}
+
+local function fitLabel(id)
+    for _, f in ipairs(FITS) do
+        if f.id == id then return f.label end
+    end
+    return FITS[1].label
+end
+
 function app.create(win, opts, ctx)
     theme, widgets, C = ctx.theme, ctx.widgets, ctx.theme.C
     state = ctx.state
@@ -26,6 +69,7 @@ function app.create(win, opts, ctx)
     local self = {
         rects = {},
         hover = nil,
+        page = 1,
     }
 
     local function setState(key, value)
@@ -137,6 +181,25 @@ function app.create(win, opts, ctx)
         })
     end
 
+    local function resetAll()
+        dialogs.open(win, {
+            type = "confirm",
+            title = "Reset appearance",
+            message = "Reset theme, accent, wallpaper fit,\ntaskbar and density?",
+            buttons = { "Reset", "Cancel" },
+            onResult = function(n)
+                if n ~= 1 then return end
+                for k, v in pairs(RESET) do state.settings[k] = v end
+                self.fields.accent.text = RESET.accentColour
+                self.fields.accent.caret = #RESET.accentColour
+                if save then save() end
+                ctx.state.onSettingsChanged = true
+                self.dirty = true
+                if state.applySettings then state.applySettings() end
+            end,
+        })
+    end
+
     -------------------------------------------------------------------
     -- drawing
     -------------------------------------------------------------------
@@ -169,9 +232,14 @@ function app.create(win, opts, ctx)
         return y + 20
     end
 
-    function self:draw(dc, w, h)
+    local function footer(dc, h)
+        local fy = h - 11
+        dc:fill(8, fy, dc.w - 16, 1, C.bevelMid)
+        dc:text(8, fy + 1, "CC-Windows " .. version .. " \194\183 CC-Graphics mode 2", C.textMuted)
+    end
+
+    local function drawMain(dc, w, h)
         local s = state.settings
-        self.rects = {}
         dc:fill(0, 0, w, h, C.face)
 
         local y = section(dc, 8, "Theme")
@@ -223,11 +291,110 @@ function app.create(win, opts, ctx)
             self.hover == "sec")
         self.rects["sec"] = { 8, y, 180, 11, not checked }
 
-        -- One footer line pinned to the bottom: the picture row needs the
-        -- pixels the old two-line footer used to hold.
-        local fy = h - 11
-        dc:fill(8, fy, dc.w - 16, 1, C.bevelMid)
-        dc:text(8, fy + 1, "CC-Windows " .. version .. " \194\183 CC-Graphics mode 2", C.textMuted)
+        -- The second page is one click away; keeping it out of this page
+        -- means the original layout and every test that pins it stay put.
+        widgets.button(dc, 190, y - 3, 38, 15, "More",
+            { state = self.hover == "more" and "hover" or nil })
+        self.rects.more = { 190, y - 3, 38, 15 }
+
+        footer(dc, h)
+    end
+
+    local function choiceRow(dc, y, label, list, current, prefix)
+        dc:text(8, y + 3, label, C.textMuted)
+        local x = 72
+        for i, item in ipairs(list) do
+            local bw = dc:textWidth(item.label) + 14
+            widgets.button(dc, x, y, bw, 15, item.label,
+                { state = current == item.id and "down"
+                    or (self.hover == prefix .. i and "hover" or nil) })
+            self.rects[prefix .. i] = { x, y, bw, 15, item.id }
+            x = x + bw + 4
+        end
+    end
+
+    local function swatchColour(hex)
+        -- The screen palette has sixteen slots and the theme already uses
+        -- them all, so preview a preset with its nearest palette colour
+        -- instead of repainting a slot under the rest of the UI.
+        local want = theme.fromHex(hex)
+        if not want then return C.textMuted end
+        local wr = math.floor(want / 0x10000) % 256
+        local wg = math.floor(want / 0x100) % 256
+        local wb = want % 256
+        local best, bestDist = 7, math.huge
+        for i, h in ipairs(PALETTE16) do
+            local n = theme.fromHex(h)
+            if n then
+                local dr = math.floor(n / 0x10000) % 256 - wr
+                local dg = math.floor(n / 0x100) % 256 - wg
+                local db = n % 256 - wb
+                local dist = dr * dr + dg * dg + db * db
+                if dist < bestDist then best, bestDist = i - 1, dist end
+            end
+        end
+        return best
+    end
+
+    local function swatches(dc, y)
+        local x = 102
+        for i, hex in ipairs(ACCENTS) do
+            local r = { x, y, 14, 14, hex }
+            self.rects["acc" .. i] = r
+            dc:fill(x + 1, y + 1, 12, 12, swatchColour(hex))
+            local border = (currentHex("accentColour") == hex) and C.accent or C.bevelDark
+            dc:rect(x, y, 14, 14, border)
+            x = x + 16
+        end
+    end
+
+    local function drawCustom(dc, w, h)
+        local s = state.settings
+        dc:fill(0, 0, w, h, C.face)
+
+        dc:text(8, 8, "Customise", C.accent)
+        dc:fill(8, 18, dc.w - 16, 1, C.bevelMid)
+        widgets.button(dc, 190, 5, 38, 15, "Back",
+            { state = self.hover == "back" and "hover" or nil })
+        self.rects.back = { 190, 5, 38, 15 }
+
+        dc:text(8, 26, "Wallpaper fit", C.textMuted)
+        widgets.button(dc, 108, 23, 74, 15, fitLabel(s.wallpaperFit),
+            { state = self.hover == "fit" and "hover" or nil })
+        self.rects.fit = { 108, 23, 74, 15 }
+
+        dc:text(8, 45, "Accent presets", C.textMuted)
+        swatches(dc, 42)
+
+        local hc = s.theme == "high-contrast"
+        widgets.checkbox(dc, 8, 62, hc, "High contrast theme", self.hover == "hc")
+        self.rects.hc = { 8, 62, 190, 11, not hc }
+
+        choiceRow(dc, 79, "Taskbar", {
+            { id = "bottom", label = "Bottom" },
+            { id = "top", label = "Top" },
+        }, s.taskbarPosition or "bottom", "pos")
+
+        choiceRow(dc, 97, "Density", DENSITIES, s.uiDensity or "normal", "dens")
+
+        local motion = s.reduceMotion and true or false
+        widgets.checkbox(dc, 8, 122, motion, "Reduce motion", self.hover == "motion")
+        self.rects.motion = { 8, 122, 140, 11, not motion }
+
+        widgets.button(dc, 156, 117, 64, 15, "Reset",
+            { state = self.hover == "reset" and "hover" or nil })
+        self.rects.reset = { 156, 117, 64, 15 }
+
+        footer(dc, h)
+    end
+
+    function self:draw(dc, w, h)
+        self.rects = {}
+        if self.page == 2 then
+            drawCustom(dc, w, h)
+        else
+            drawMain(dc, w, h)
+        end
     end
 
     -------------------------------------------------------------------
@@ -254,6 +421,34 @@ function app.create(win, opts, ctx)
         if not r then return true end
         if key == "facc" or key == "fsolid" then
             focusField(key == "facc" and "accent" or "solid", r, x)
+        elseif key == "more" then
+            self.page = 2
+            self.dirty = true
+        elseif key == "back" then
+            self.page = 1
+            self.dirty = true
+        elseif key == "fit" then
+            local order = FITS
+            local current = state.settings.wallpaperFit or "stretch"
+            local nextId = order[1].id
+            for i, f in ipairs(order) do
+                if f.id == current then
+                    nextId = order[(i % #order) + 1].id
+                    break
+                end
+            end
+            setState("wallpaperFit", nextId)
+        elseif key:sub(1, 3) == "acc" then
+            local hex = r[5]
+            self.fields.accent.text = hex
+            self.fields.accent.caret = #hex
+            setState("accentColour", hex)
+        elseif key == "hc" then
+            setState("theme", r[5] and "high-contrast" or "light")
+        elseif key == "motion" then
+            setState("reduceMotion", r[5])
+        elseif key == "reset" then
+            resetAll()
         elseif key:sub(1, 5) == "theme" then
             setState("theme", r[5])
         elseif key:sub(1, 4) == "wall" then
@@ -266,6 +461,10 @@ function app.create(win, opts, ctx)
             end
         elseif key == "sec" then
             setState("clockSeconds", r[5])
+        elseif key:sub(1, 3) == "pos" then
+            setState("taskbarPosition", r[5])
+        elseif key:sub(1, 4) == "dens" then
+            setState("uiDensity", r[5])
         end
         return true
     end
