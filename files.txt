@@ -11,6 +11,7 @@ dist/ccwin/core/backdrop.lua /ccwin/core/backdrop.lua
 dist/ccwin/core/clipboard.lua /ccwin/core/clipboard.lua
 dist/ccwin/core/dialogs.lua /ccwin/core/dialogs.lua
 dist/ccwin/core/desktop.lua /ccwin/core/desktop.lua
+dist/ccwin/core/diagnostics.lua /ccwin/core/diagnostics.lua
 dist/ccwin/core/fabric.lua /ccwin/core/fabric.lua
 dist/ccwin/core/font.lua /ccwin/core/font.lua
 dist/ccwin/core/gfx.lua /ccwin/core/gfx.lua
@@ -22,6 +23,7 @@ dist/ccwin/core/menu.lua /ccwin/core/menu.lua
 dist/ccwin/core/notify.lua /ccwin/core/notify.lua
 dist/ccwin/core/picture.lua /ccwin/core/picture.lua
 dist/ccwin/core/programs.lua /ccwin/core/programs.lua
+dist/ccwin/core/settings.lua /ccwin/core/settings.lua
 dist/ccwin/core/storage.lua /ccwin/core/storage.lua
 dist/ccwin/core/theme.lua /ccwin/core/theme.lua
 dist/ccwin/core/update.lua /ccwin/core/update.lua

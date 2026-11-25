@@ -88,7 +88,7 @@ lua52 tools/budget.lua         # size budgets and manifest sanity
 whitespace and scope-aware shortening of local names — globals, field names
 and the app API are never renamed), copies non-Lua files byte for byte, and
 refuses to build when a Lua file under `ccwin/` is missing from its `SOURCES`
-list. `files.txt` stays in its old two-column form so 1.2
+list. `files.txt` stays in its old two-column form so older
 installs can still read it; `manifest.txt` is what current installers use.
 The build fails if the full install exceeds 350 KB, core exceeds 210 KB, or
 any single file exceeds 200 KB.
@@ -117,6 +117,8 @@ each local file once.
     │   ├── font.lua      (generated glyph atlas — do not edit by hand)
     │   ├── gfx.lua       (framebuffer, clipping, DC drawing primitives)
     │   ├── loading.lua   (boot splash and progress panel)
+    │   ├── settings.lua  (settings schema, migrations and repair)
+    │   ├── diagnostics.lua (fault ring, boot facts and support report)
     │   ├── theme.lua     (light/dark palettes, paint palette, HSV helper)
     │   ├── icons.lua     (pixel icon definitions)
     │   ├── widgets.lua   (buttons, toggles, text fields, scrollbars, ...)
@@ -159,8 +161,8 @@ The **System** app has an *Updates* band at the top with one button:
 
 - **Check for updates** fetches `ccwin/version` from the repository — a
   single small download — and compares it with `/ccwin/version` on the
-  computer. It reports either `Up to date - version 1.2 is installed.` or
-  `Update available: <local> to <remote>`.
+  computer. It reports either `Up to date - version 1.3 is installed.` or
+  `Update available: <local> to version <remote>. Click Install.`
 - **Install update** reads `manifest.txt`, keeps the components this computer
   installed (core, standard, extras, from `/ccwin/.installed-manifest`), and
   compares the release hashes with the local files. Unchanged files are
@@ -174,8 +176,9 @@ place as one transaction. The old files move to `/ccwin/.update/old` and a
 journal is written first. Deleting that journal is the commit point: if the
 computer loses power mid-swap, `startup.lua` runs `update.recover()` before
 `main.lua`, restores the old files from the backup and discards the staging
-tree. A failure, cancel or closing the window discards staging and leaves
-the installed OS exactly as it was.
+tree. A truncated or unsafe journal is never partially trusted: recovery
+restores the whole `.update/old` tree instead. A failure, cancel or closing
+the window discards staging and leaves the installed OS exactly as it was.
 
 When it finishes, the updater records `/ccwin/.installed-manifest` and the
 new `/ccwin/version`, then asks for a `reboot`. Everything happens in the
@@ -192,8 +195,7 @@ or the disk is too full, the band says exactly what went wrong.
    `files.txt` and `manifest.txt`.
 3. Bump the number in `ccwin/version` before publishing — that file is what
    every installed computer compares against, so nothing is offered until it
-   changes. **The current tree still says `1.2`; bump it before publishing
-   the Phase 3/4 release, or existing 1.2 installs will not see an update.**
+   changes. The current release is `1.3`.
 
 Hand-edited system files are replaced the next time an update installs,
 exactly like re-running the installer.
@@ -279,18 +281,27 @@ exactly like re-running the installer.
 
 **Reliability**
 
-- **Atomic saves**: Notepad, Paint, settings and received programs write
-  through `core/storage.lua` — bytes go to a `.new` sibling, are read back
-  to prove they all arrived, then replace the real file and keep a `.bak`
-  copy. A power cut leaves either the old file or the new one, never half
-  of each
+- **Verified atomic saves**: Notepad, Paint, settings, received programs and
+  the diagnostics report write through `core/storage.lua` — bytes go to a
+  `.new` sibling, are read back and compared **exactly**, then replace the
+  real file and keep a transient `.bak` while the swap is in flight. Missing
+  parent folders are created, low disk is refused before the old file is
+  touched, and a failed swap restores the backup. A successful write leaves
+  neither `.new` nor `.bak` behind, so a power cut leaves either the old file
+  or the new one, never half of each
 - **Safe boot**: a boot marker is written before the desktop starts and
   removed after its first frame. If the previous start was interrupted,
   the next one uses known-good defaults in memory (the user's
   `settings.cfg` is untouched) and shows a short recovery notice
 - **Fault isolation**: every event, redraw, theme install and module boot
   step is guarded; a fault is logged to `/ccwin/last-error.log` (capped at
-  32 KB) and the desktop keeps running
+  32 KB), added to the diagnostics ring, and the desktop keeps running
+- **Diagnostics**: `/ccwin/core/diagnostics.lua` keeps the newest 24 faults
+  (repeats coalesced) plus boot, disk, graphics and settings facts. **System →
+  Diagnostics** shows the fault count and last fault, and its **Save report**
+  / **Copy report** buttons write a capped 16 KB `/ccwin/diagnostics.txt` or
+  put the same text on the clipboard. App crashes from `create`, `draw` or an
+  event handler arrive here too
 - **Validated settings**: `/ccwin/settings.cfg` is capped at 64 KB,
   unserialised safely, migrated from older wallpaper names/palette
   indices, and each key is checked against its schema; bad values are
@@ -298,14 +309,15 @@ exactly like re-running the installer.
 - **Transactional updates**: the updater stages verified bytes, writes a
   journal, swaps files and only then deletes the journal — the commit point.
   A power cut at any point rolls back to the previous files on the next boot;
-  the boot recovery runs before `main.lua`
+  a truncated or unsafe journal restores the whole backup tree, and the boot
+  recovery runs before `main.lua`
 - **Storage housekeeping**: boot restores `settings.cfg` from its `.bak` if a
   power cut lost the live file, trims `/ccwin/last-error.log` to 32 KB, caps
-  `/ccwin/cache` at 128 KB (oldest first) and removes stale `.new` and update
-  staging files left by an interruption
-- **Small install**: the minified release is **318 KB full**, **202 KB with
-  the standard apps** and **127 KB core** (75 KB of standard apps, 116 KB of
-  extras), down from 594 KB of readable source. CWP2 pictures, runtime
+  `/ccwin/cache` at 128 KB (oldest first) and sweeps stale `.new`, `.bak` and
+  update staging files left by an interruption
+- **Small install**: the minified release is **333.9 KB full**, **217.5 KB with
+  the standard apps** and **140.7 KB core** (76.8 KB of standard apps, 116.4 KB
+  of extras), down from 675 KB of readable source. CWP2 pictures, runtime
   picture caches and an on-demand PNG/JPEG/WebP decoder keep it there, with
   no change to the app contract
 
@@ -319,7 +331,7 @@ exactly like re-running the installer.
 | **Paint** | Pencil, Line, Box, Fill, Erase, Pick (P/L/B/F/E/I); 48-colour palette; single-level undo; load/save images; **Wall** saves the canvas and makes it the wallpaper |
 | **Settings** | Two pages: theme (Light / Dark / High Contrast), an **Accent** hex colour, wallpaper (**Image** — any `.nfp` / `.cwp` picture or `.png` / `.jpg` / `.jpeg` / `.webp` image, the built-in images are in `/ccwin/images` — or **Solid** in any `#RRGGBB` colour), fit mode, clock format, taskbar side, density, reduced motion and a reset. Everything persists atomically to `/ccwin/settings.cfg` |
 | **Help** | Searchable topics and a shortcut sheet; opened with `F1` or from the Start menu/desktop |
-| **System** | Computer ID, label, OS version, free/total disk space, peripheral list, plus the **OS updater**: *Check for updates* compares `/ccwin/version` with GitHub and *Install update* replaces the system files that changed |
+| **System** | Computer ID, label, OS version, free/total disk space, peripheral list, plus the **OS updater**: *Check for updates* compares `/ccwin/version` with GitHub and *Install update* replaces the system files that changed. The **Diagnostics** band shows this boot's fault count and last fault, with **Save report** / **Copy report** buttons |
 | **Browser** | Small HTML browser: `http.request` fetches (the answer arrives via `feed`), headings, lists, tables, quotes, code and buttons lay out like a real page, only the visible lines are drawn, back/forward history, and `file://` opens folders and text files |
 
 **Dialogs** — message boxes, confirmation prompts and file open/save pickers are
@@ -555,6 +567,23 @@ windowed app opens, console fallback for header'd non-apps, Explorer
 double-click vs Open in Notepad, a disc program reaching the core apps through
 `ctx`, and the `ccwin` global).
 
+The Phase 5 suites run alongside the same harness. `runfuzz` (55 checks)
+mutates settings, CWP/NFP pictures, PNG/JPEG/WebP data and update journals,
+and requires a normal refusal plus bounded time and memory. `runfault`
+(126 checks) injects open, write, close, swap and commit failures into
+storage and the updater, and checks the old file, the backup and the absence
+of `.new` / `.bak` residue after every case. `runsoak` (35 checks) simulates
+4,320 clock minutes, 400 window cycles over every installed app, theme and
+accent changes, and a forced damage-vs-full-frame pixel comparison every
+25 cycles.
+
+`tools/soak_app.lua` is the on-target version of the soak: copy it to
+`/ccwin/apps/soak.lua`, open it from Files, and it runs for 72 hours, cycling
+one app every five minutes, logging to `/ccwin/soak.log`, and writing
+`/ccwin/soak-report.txt` with `PASS`, `FAIL` or `STOPPED`. It stops on the
+first crashed window or new diagnostics fault and restores the user's saved
+window positions.
+
 `update_test` drives the System app's OS updater on its own: version check →
 manifest → delta plan → verified staging → transactional commit against the
 real `manifest.txt` and `dist/` tree, plus component filtering, a corrupt
@@ -567,8 +596,20 @@ filesystem: full / standard / core selection, byte-identical installs, delta
 re-runs that skip matching hashes, size / SHA-256 / compile / unsafe-path
 failures, and `manifest.txt` / `files.txt` / `dist/` consistency plus the
 size budgets. The built dist tree also boots under harness runs 1, 2, 4 and
-5 by pointing `CCWIN_PROJ` at `dist/ccwin`, and a 22-file core-only tree
-boots under the boot-only `runcore` mode.
+5 by pointing `CCWIN_PROJ` at `dist/ccwin`, the fuzz/fault/soak suites pass
+against those bytes too, and a 26-file core-only tree boots under the
+boot-only `runcore` mode.
+
+### Release and hardening docs
+
+- [Phase 5 - Hardening & release](docs/phase5-hardening.md) — fault matrix,
+  soak protocol, release checklist and exit criteria.
+- [Migrating from 1.2 to 1.3](docs/migration-1.2-to-1.3.md) — upgrade paths,
+  disk changes, rollback and post-upgrade checks.
+- [CC-Windows 1.3 release notes](docs/release-notes-1.3.md) — highlights,
+  fixed defects, sizes and validation counts.
+- [Phase 5 release report](docs/phase5-release-report.md) — delivered scope,
+  test counts, release checks and the remaining on-target gate.
 
 ## Licence
 

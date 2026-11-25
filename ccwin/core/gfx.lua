@@ -352,6 +352,15 @@ end
 -- presenting
 ---------------------------------------------------------------------------
 
+--- Forget which rows the terminal already has. The next present uploads
+--- every row again, which is what a palette change needs: the buffer's
+--- palette indices did not change, but every pixel is about to render in
+--- a different colour, and a terminal that caches the resolved colours
+--- would otherwise keep the old ones on the rows we skip.
+function gfx.invalidate()
+    for y = 1, H do front[y] = "" end
+end
+
 --- Push every changed row to the terminal (batched into contiguous runs).
 function gfx.present()
     if H == 0 or not native then return end
@@ -363,10 +372,14 @@ function gfx.present()
                 local startY, rows = y, {}
                 while y <= H and back[y] ~= front[y] do
                     rows[#rows + 1] = back[y]
-                    front[y] = back[y]
                     y = y + 1
                 end
                 native.drawPixels(0, startY - 1, rows)
+                -- Only claim the rows after the terminal accepted them.
+                -- Marking them first would leave a failed upload permanently
+                -- invisible: the retry would compare equal to `front` and
+                -- skip the very rows that never reached the screen.
+                for row = startY, y - 1 do front[row] = back[row] end
             else
                 y = y + 1
             end

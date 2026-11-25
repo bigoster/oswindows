@@ -261,6 +261,7 @@ Called once per window. **Must return the instance table** (conventionally
   | `ctx.apps` | table of all loaded app modules, keyed by id |
   | `ctx.menu` | right-click context menus (section 10) |
   | `ctx.storage` | atomic file writes, size caps and the OS error log |
+  | `ctx.diagnostics` | this boot's bounded fault ring and support report (`fault`, `note`, `count`, `lastText`, `report`, `saveReport`) |
   | `ctx.clipboard` | the shared text/file clipboard (`copyText`, `copyFiles`, `text`, `files`, `pasteText`) |
   | `ctx.notify` | post a toast/action-centre entry with `notify.push { title, message, icon, timeout }`; `0` keeps it up |
   | `ctx.picture` | NFP / CWP1 / CWP2 picture codec (`decode`, `encode`, `readFile`) |
@@ -856,19 +857,26 @@ end
 | `state.applySettings()` | re-install the palette (theme + accent + solid colours) and rebuild the desktop |
 | `state.onPower(action)` | `action` = `"shutdown"` or `"restart"`; saves settings and leaves graphics mode |
 
-Settings keys (see `ccwin/main.lua` `DEFAULTS`):
+Settings keys (see `ccwin/core/settings.lua` `DEFAULTS`):
 
 ```lua
-state.settings.theme        -- "light" | "dark"
+state.settings.theme        -- "light" | "dark" | "high-contrast"
 state.settings.wallpaper    -- "picture" (default) | "solid"
 state.settings.wallpaperPath-- image file the "picture" wallpaper shows
                              -- (.nfp / .cwp / .png / .jpg / .jpeg / .webp;
                              -- default /ccwin/images/landscape.cwp)
-state.settings.wallpaperColour -- "#RRGGBB" the "solid" wallpaper fills with
+state.settings.wallpaperFit -- "stretch" | "fill" | "fit" | "center" | "tile"
+state.settings.wallpaperColour -- "#RRGGBB" (or a legacy palette index) the
+                             -- "solid" wallpaper fills with
 state.settings.accentColour -- "#RRGGBB" of the accent family (window bars,
                              -- buttons, Start menu, taskbar highlights)
 state.settings.clockSeconds -- show seconds in the taskbar clock
 state.settings.lastPath     -- last folder used by file dialogs
+state.settings.iconSize     -- "small" | "medium" | "large"
+state.settings.taskbarPosition -- "bottom" | "top"
+state.settings.uiDensity    -- "compact" | "normal" | "comfortable"
+state.settings.reduceMotion -- disable non-essential animation
+state.settings.windowGeometry -- app id -> { x, y, w, h }
 ```
 
 Both colour settings are `#RRGGBB` strings; `theme.install` derives the
@@ -885,8 +893,8 @@ roughly 8 KB — and PNG / JPEG / WebP files are decoded by
 size with a quantized palette. The image decoder is only loaded when a
 photo is actually used, so text wallpapers never pay for it.
 Older configs that still say
-`"landscape"` or `"gradient"` keep working: `main.lua` migrates them to
-`"picture"` plus the matching file, and `backdrop.build` renders those
+`"landscape"` or `"gradient"` keep working: `core/settings.lua` migrates them
+to `"picture"` plus the matching file, and `backdrop.build` renders those
 legacy names either way. A `wallpaperColour` stored as a palette index by
 an older build is migrated to its hex form at boot.
 
@@ -902,19 +910,23 @@ state.applySettings()
 ```
 
 `state.save()` writes through `core/storage.lua`: the new table text lands
-in `/ccwin/settings.cfg.new`, is read back to check its length, then
-replaces the real file and keeps the previous one as `.bak`. At boot the
-file is capped at 64 KB and every key is checked against the schema in
-`main.lua` — an invalid value is repaired in memory with a warning rather
-than aborting the boot, and a boot that was interrupted starts in safe
-mode with defaults in memory only, leaving the user's file untouched.
+in `/ccwin/settings.cfg.new`, is read back and compared byte-for-byte, then
+replaces the real file. The previous file is kept as a `.bak` only while the
+swap is in flight and removed after a verified write. At boot the file is
+capped at 64 KB and every key is checked against the schema in
+`core/settings.lua` — an invalid value is repaired in memory with a warning
+rather than aborting the boot, malformed `windowGeometry` entries are
+dropped, and a boot that was interrupted starts in safe mode with defaults in
+memory only, leaving the user's file untouched.
 
 Programs that write their own files should use `ctx.storage.write(path,
 data)` instead of a bare `fs.open(path, "w")`: it stages the bytes in a
-`.new` file, verifies them, swaps atomically, and can keep a `.bak` copy
-with `{ backup = true }`. `ctx.storage.read(path, maxBytes)` refuses
-oversized files before reading them, and `ctx.storage.append(path, text,
-maxBytes)` keeps a log bounded.
+`.new` file, verifies the exact bytes, swaps atomically, creates missing
+parent folders, refuses a write that cannot fit, and can keep a `.bak` copy
+with `{ backup = true }`. A successful write leaves neither `.new` nor `.bak`
+behind. `ctx.storage.read(path, maxBytes)` refuses oversized files before
+reading them, and `ctx.storage.append(path, text, maxBytes)` keeps a log
+bounded.
 
 Use `state.onPower("shutdown")` rather than calling `os.shutdown()` from a
 GUI app; both are safe, but the former is the intended path.
@@ -932,7 +944,10 @@ if not ok then wm.crash(win, err) end
 
 On failure your window is replaced by a crash panel — *"This program has
 stopped."* plus the error text and a Close button — and **the rest of the
-desktop keeps running**. The same happens if `app.create` itself throws.
+desktop keeps running**. The same happens if `app.create` itself throws. The
+fault is also added to the diagnostics ring (`ctx.diagnostics`) and the raw
+`/ccwin/last-error.log`, so it appears in **System → Diagnostics** without the
+user having to reproduce it.
 
 Nothing runs after the failure: `wm.call` re-checks the window before it
 touches the (now dropped) instance, so the crash panel is the end of it.

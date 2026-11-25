@@ -26,6 +26,9 @@ local LIST_H = 58
 -- Space the Updates band takes below its header: gap, button, two status
 -- lines (11px pitch each).
 local UPD_BODY = 41
+-- Diagnostics has two buttons and three short rows (count, last fault,
+-- save/copy status).
+local DIAG_BODY = 53
 
 -- Where updates come from - the same three values install.lua uses.
 local OWNER, REPO, BRANCH = "bigoster", "oswindows", "main"
@@ -253,6 +256,8 @@ function app.create(win, opts, ctx)
     local hash = ctx.hash
     local update = ctx.update
     local storage = ctx.storage
+    local diagnostics = ctx.diagnostics
+    local clipboard = ctx.clipboard
 
     local self = {
         sections = {},
@@ -265,6 +270,7 @@ function app.create(win, opts, ctx)
         pending = nil,   -- { kind, url, ... } while a GitHub fetch runs
         tick = nil,      -- timer guarding the pending fetch
         deadline = nil,  -- os.clock() at which a pending fetch gives up
+        diagStatus = nil,
         upd = {
             state = "idle",   -- idle | checking | ready | installing | done | uptodate | error
             msg = "Click to look for a new version of CC-Windows on GitHub.",
@@ -295,6 +301,7 @@ function app.create(win, opts, ctx)
         -- a small window. It is rebuilt with the rest every second but its
         -- text comes from self.upd, which only the updater writes.
         list[#list + 1] = { title = "Updates", updates = true, rows = {} }
+        list[#list + 1] = { title = "Diagnostics", diagnostics = true, rows = {} }
 
         -----------------------------------------------------------------
         local rows = {}
@@ -425,7 +432,10 @@ function app.create(win, opts, ctx)
     local function safeRefresh()
         local ok = pcall(refresh)
         if not ok and #self.sections == 0 then
-            self.sections = { { title = "Updates", updates = true, rows = {} } }
+            self.sections = {
+                { title = "Updates", updates = true, rows = {} },
+                { title = "Diagnostics", diagnostics = true, rows = {} },
+            }
         end
         self.dirty = true
     end
@@ -847,6 +857,40 @@ function app.create(win, opts, ctx)
                 dc:text(bx, by + 17, lines[1] or "", colour)
                 if lines[2] then dc:text(bx, by + 28, lines[2], colour) end
                 y = y + UPD_BODY + 5
+            elseif section.diagnostics then
+                local saveLabel, copyLabel = "Save report", "Copy report"
+                local bw1 = dc:textWidth(saveLabel) + 18
+                local bw2 = dc:textWidth(copyLabel) + 18
+                if bw1 + bw2 + 4 > w - PAD * 2 then
+                    saveLabel, copyLabel = "Save", "Copy"
+                    bw1 = dc:textWidth(saveLabel) + 18
+                    bw2 = dc:textWidth(copyLabel) + 18
+                end
+                local bx, by = PAD + 2, y + 2
+                widgets.button(dc, bx, by, bw1, 15, saveLabel, {
+                    state = self.hover == "diagSave" and "hover" or nil,
+                })
+                self.rects.diagSave = { bx, by, bw1, 15 }
+                local cx = bx + bw1 + 4
+                widgets.button(dc, cx, by, bw2, 15, copyLabel, {
+                    state = self.hover == "diagCopy" and "hover" or nil,
+                })
+                self.rects.diagCopy = { cx, by, bw2, 15 }
+
+                local faults = diagnostics and diagnostics.count and diagnostics.count() or 0
+                local last = diagnostics and diagnostics.lastText
+                    and diagnostics.lastText() or "(diagnostics unavailable)"
+                dc:text(bx, by + 19, "Faults this boot: " .. tostring(faults),
+                    faults > 0 and C.danger or C.textMuted)
+                dc:text(bx, by + 30,
+                    widgets.ellipsis("Last: " .. tostring(last), w - PAD * 2 - 6),
+                    faults > 0 and C.text or C.textMuted)
+                if self.diagStatus then
+                    dc:text(bx, by + 41,
+                        widgets.ellipsis(self.diagStatus, w - PAD * 2 - 6),
+                        self.diagError and C.danger or C.success)
+                end
+                y = y + DIAG_BODY + 5
             elseif section.title:sub(1, 11) == "Peripherals" then
                 -- The last section is a scrollable list.
                 local listTop = y
@@ -899,6 +943,8 @@ function app.create(win, opts, ctx)
             y = y + BAND_H + 2
             if section.updates then
                 y = y + UPD_BODY + 5
+            elseif section.diagnostics then
+                y = y + DIAG_BODY + 5
             elseif section.title:sub(1, 11) == "Peripherals" then
                 local listH = math.min(LIST_H, h - y - PAD)
                 return y, listH
@@ -916,8 +962,49 @@ function app.create(win, opts, ctx)
         return x >= r[1] and x < r[1] + r[3] and y >= r[2] and y < r[2] + r[4]
     end
 
+    local function hitRect(r, x, y)
+        if not r then return false end
+        return x >= r[1] and x < r[1] + r[3] and y >= r[2] and y < r[2] + r[4]
+    end
+
+    local function setDiagStatus(text, isError)
+        self.diagStatus = text
+        self.diagError = isError == true
+        self.dirty = true
+    end
+
+    local function saveDiagnostics()
+        if not diagnostics or type(diagnostics.saveReport) ~= "function" then
+            return setDiagStatus("Diagnostics are not available", true)
+        end
+        local okSave, wrote, savedPath = pcall(diagnostics.saveReport)
+        if okSave and wrote then
+            return setDiagStatus("Saved to " .. tostring(savedPath or "/ccwin/diagnostics.txt"))
+        end
+        return setDiagStatus("Could not save the report: " .. tostring(savedPath or wrote), true)
+    end
+
+    local function copyDiagnostics()
+        if not diagnostics or type(diagnostics.report) ~= "function" then
+            return setDiagStatus("Diagnostics are not available", true)
+        end
+        local okReport, text = pcall(diagnostics.report)
+        if not okReport or type(text) ~= "string" then
+            return setDiagStatus("Could not build the report", true)
+        end
+        if not clipboard or type(clipboard.copyText) ~= "function" then
+            return setDiagStatus("The clipboard is not available", true)
+        end
+        local okCopy = pcall(clipboard.copyText, text, "CC-Windows diagnostics")
+        if not okCopy then
+            return setDiagStatus("Could not copy the report", true)
+        end
+        return setDiagStatus("Report copied to the clipboard")
+    end
+
     function self:click(x, y, button)
-        if button == 1 and hitUpd(x, y) then
+        if button ~= 1 then return true end
+        if hitUpd(x, y) then
             local st = self.upd.state
             if st == "checking" or st == "installing" then
                 cancelUpd()
@@ -927,12 +1014,23 @@ function app.create(win, opts, ctx)
                 startCheck()
             end
             self.dirty = true
+        elseif hitRect(self.rects.diagSave, x, y) then
+            saveDiagnostics()
+        elseif hitRect(self.rects.diagCopy, x, y) then
+            copyDiagnostics()
         end
         return true
     end
 
     function self:drag(x, y)
-        local hov = hitUpd(x, y) and "upd" or nil
+        local hov
+        if hitUpd(x, y) then
+            hov = "upd"
+        elseif hitRect(self.rects.diagSave, x, y) then
+            hov = "diagSave"
+        elseif hitRect(self.rects.diagCopy, x, y) then
+            hov = "diagCopy"
+        end
         if hov ~= self.hover then
             self.hover = hov
             self.dirty = true

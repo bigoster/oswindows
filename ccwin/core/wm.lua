@@ -7,7 +7,7 @@ local wm = {}
 local gfx, theme, widgets, dialogs, icons, menu, C
 local apps, state, desktop, fabric, programs
 local storage, picture, image
-local hash, update, notify, clipboard
+local hash, update, notify, clipboard, diagnostics
 local rootDC
 local settings
 
@@ -67,6 +67,7 @@ function wm.attach(d)
     storage, picture, image = d.storage, d.picture, d.image
     hash, update = d.hash, d.update
     notify, clipboard = d.notify, d.clipboard
+    diagnostics = d.diagnostics
     rootDC = gfx.newDC(0, 0, gfx.size())
 end
 
@@ -217,6 +218,17 @@ local function refocusTop()
     if wm.onFocus then wm.onFocus(focused) end
 end
 
+--- Report an application fault to the shell. main.lua points onFault at
+-- the same function that writes last-error.log; the in-memory diagnostics
+-- ring is the fallback when the window manager is used on its own.
+local function reportFault(where, err)
+    if wm.onFault then
+        local ok = pcall(wm.onFault, where, err)
+        if ok then return end
+    end
+    if diagnostics then pcall(diagnostics.fault, where, err) end
+end
+
 --- Create a window for `appId` (a name in the app registry) or for an
 -- app table loaded straight from a program file (see core/programs.lua).
 function wm.create(appId, opts)
@@ -271,6 +283,7 @@ function wm.create(appId, opts)
 
     local ok, instance = pcall(app.create, win, opts or {}, wm.context())
     if not ok then
+        reportFault("app " .. tostring(appId) .. " create", instance)
         win.crashed = tostring(instance)
         win.title = app.name .. " (crashed)"
     else
@@ -436,7 +449,9 @@ function wm.setTitle(win, title)
 end
 
 --- Shown when an application blows up; keeps the rest of the shell alive.
-function wm.crash(win, err)
+function wm.crash(win, err, method)
+    local appId = win and win.appId or "program"
+    reportFault("app " .. tostring(appId) .. (method and (" " .. method) or ""), err)
     win.crashed = tostring(err)
     win.instance = nil
     win.title = (win.app and win.app.name or "Program") .. " (crashed)"
@@ -450,7 +465,7 @@ function wm.call(win, method, ...)
     if not fn then return end
     local drawing = (method == "draw")
     local ok, err = pcall(fn, win.instance, ...)
-    if not ok then wm.crash(win, err) end
+    if not ok then wm.crash(win, err, method) end
     -- Applications mark their own window dirty (either `win.dirty` or
     -- `self.dirty`); make that reach the shell. A flag raised *during*
     -- draw is ignored: that frame is already being painted, and asking
@@ -498,6 +513,7 @@ function wm.context()
             update = update,
             notify = notify,
             clipboard = clipboard,
+            diagnostics = diagnostics,
             launch = function(appId, opts) return wm.create(appId, opts) end,
             -- The context is built before setDesktop runs, so this closure
             -- reads the upvalue lazily. Explorer uses it for "Create link".

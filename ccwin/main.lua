@@ -41,18 +41,21 @@ storage.write(BOOT_MARKER, tostring(os.time()), { backup = false })
 -- Housekeeping: an interrupted settings write is restored from its .bak,
 -- the fault log and the cache are kept under their caps, and stale temp
 -- files from an interrupted update are dropped before anything reads them.
-storage.maintain {
+local _, maintenance = storage.maintain {
     base = BASE,
     settings = SETTINGS_PATH,
     log = LOG_PATH,
     cache = path("cache"),
 }
 
+local diagnostics -- attached once the module loader exists
 local lastFault, sameFaults = nil, 0
 
 --- Record a fault without flooding the disk. Repeats are written every
---- twentieth time; the first one always lands in the log.
+--- twentieth time; the first one always lands in both the in-memory ring
+--- used by System > Diagnostics and the raw log.
 local function logFault(where, err)
+    if diagnostics then pcall(diagnostics.fault, where, err) end
     local msg = tostring(err or "unknown error"):gsub("[\r\n]+", " ")
     if msg == lastFault then
         sameFaults = sameFaults + 1
@@ -84,123 +87,78 @@ local function loadOptionalModule(rel)
 end
 
 ----------------------------------------------------------------------
+-- diagnostics (bounded fault ring and support report)
+----------------------------------------------------------------------
+
+diagnostics = loadModule("core/diagnostics.lua")
+diagnostics.attach {
+    base = BASE,
+    storage = storage,
+    safeMode = crashedLastBoot,
+}
+if maintenance then
+    if maintenance.settingsRestored then
+        diagnostics.note("maintenance", "settings restored from backup")
+    end
+    if maintenance.logTrimmed then
+        diagnostics.note("maintenance", "fault log trimmed to its cap")
+    end
+    if maintenance.cacheFreed and maintenance.cacheFreed > 0 then
+        diagnostics.note("maintenance",
+            "cache trimmed by " .. tostring(maintenance.cacheFreed) .. " bytes")
+    end
+    if (maintenance.restored or 0) > 0 then
+        diagnostics.note("maintenance",
+            "restored " .. tostring(maintenance.restored) .. " orphaned backup(s)")
+    end
+    if (maintenance.temps or 0) > 0 then
+        diagnostics.note("maintenance",
+            "removed " .. tostring(maintenance.temps) .. " stale temp file(s)")
+    end
+    if (maintenance.errors or 0) > 0 then
+        diagnostics.note("maintenance",
+            tostring(maintenance.errors) .. " folder(s) could not be swept")
+    end
+end
+if crashedLastBoot then
+    diagnostics.note("boot", "previous boot did not finish; safe mode")
+end
+
+----------------------------------------------------------------------
 -- settings (schema v2: bounded read, validated values, migrations)
 ----------------------------------------------------------------------
 
-local DEFAULTS = {
-    theme = "light",
-    wallpaper = "picture",
-    wallpaperPath = "/ccwin/images/landscape.cwp",
-    wallpaperFit = "stretch",
-    wallpaperColour = "#3A6EA5",
-    accentColour = "#0078D4",
-    clockSeconds = false,
-    lastPath = "/",
-    iconSize = "medium",
-    taskbarPosition = "bottom",
-    uiDensity = "normal",
-    reduceMotion = false,
-    windowGeometry = {},
-}
+-- The schema, migrations and repair rules live in core/settings.lua so the
+-- fuzz tests can drive the same code the boot uses.
+local Settings = loadModule("core/settings.lua")
+local DEFAULTS = Settings.DEFAULTS
 
-local settingsWarnings = {}
-
-local function isHexColour(v)
-    return type(v) == "string" and v:match("^#%x%x%x%x%x%x$") ~= nil
-end
-
-local function isColour(v)
-    if isHexColour(v) then return true end
-    return type(v) == "number" and v >= 0 and v <= 255 and v == math.floor(v)
-end
-
-local function isPath(v)
-    return type(v) == "string" and v ~= "" and #v <= 255 and not v:find("%c")
-end
-
-local settings
+local settings, settingsWarnings
 do
-    local t = {}
-    local src = storage.read(SETTINGS_PATH, SETTINGS_MAX)
-    if src then
-        local ok, data = pcall(textutils.unserialise, src)
-        if ok and type(data) == "table" then
-            t = data
-        else
-            settingsWarnings[#settingsWarnings + 1] =
-                "settings.cfg is unreadable; defaults restored in memory"
-        end
-    elseif storage.exists(SETTINGS_PATH) then
-        settingsWarnings[#settingsWarnings + 1] =
-            "settings.cfg is too large; defaults restored in memory"
+    local src, readErr = storage.read(SETTINGS_PATH, SETTINGS_MAX)
+    local tooLarge = (src == nil and readErr == "file is too large")
+    local readError
+    if src == nil and not tooLarge and storage.exists(SETTINGS_PATH) then
+        readError = tostring(readErr or "unreadable")
     end
-
-    -- Older builds kept the two built-in wallpapers as setting names;
-    -- both are image files now, so the choice carries over as the file
-    -- showing the very same picture.
-    if t.wallpaper == "landscape" then
-        t.wallpaper = "picture"
-        t.wallpaperPath = "/ccwin/images/landscape.cwp"
-    elseif t.wallpaper == "gradient" then
-        t.wallpaper = "picture"
-        t.wallpaperPath = "/ccwin/images/gradient.cwp"
-    end
-
-    local function repair(key, fallback, valid)
-        local v = t[key]
-        if v == nil then
-            t[key] = fallback
-        elseif not valid(v) then
-            settingsWarnings[#settingsWarnings + 1] = "settings." .. key .. " repaired"
-            t[key] = fallback
-        end
-    end
-
-    repair("theme", DEFAULTS.theme,
-        function(v) return v == "light" or v == "dark" or v == "high-contrast" end)
-    repair("wallpaper", DEFAULTS.wallpaper,
-        function(v) return v == "picture" or v == "solid" end)
-    repair("wallpaperPath", DEFAULTS.wallpaperPath, isPath)
-    repair("wallpaperFit", DEFAULTS.wallpaperFit,
-        function(v) return v == "stretch" or v == "fill" or v == "fit"
-            or v == "center" or v == "tile" end)
-    repair("wallpaperColour", DEFAULTS.wallpaperColour, isColour)
-    repair("accentColour", DEFAULTS.accentColour, isColour)
-    repair("clockSeconds", DEFAULTS.clockSeconds, function(v) return type(v) == "boolean" end)
-    repair("lastPath", DEFAULTS.lastPath, isPath)
-    repair("iconSize", DEFAULTS.iconSize,
-        function(v) return v == "small" or v == "medium" or v == "large" end)
-    repair("taskbarPosition", DEFAULTS.taskbarPosition,
-        function(v) return v == "bottom" or v == "top" end)
-    repair("uiDensity", DEFAULTS.uiDensity,
-        function(v) return v == "compact" or v == "normal" or v == "comfortable" end)
-    repair("reduceMotion", DEFAULTS.reduceMotion, function(v) return type(v) == "boolean" end)
-    repair("windowGeometry", DEFAULTS.windowGeometry, function(v) return type(v) == "table" end)
-
-    -- Unknown keys are kept: a newer build may have written them and an
-    -- older one must not throw them away.
-    t.schema = 2
-    settings = t
-
-    if crashedLastBoot then
-        -- Never repeat a boot that crashed halfway: use known-good values
-        -- in memory only. The user's file is left untouched until they
-        -- change something themselves.
-        for k, v in pairs(DEFAULTS) do settings[k] = v end
-        settings.schema = 2
-        settingsWarnings[#settingsWarnings + 1] =
-            "previous boot did not finish; safe defaults in use"
-    end
-
+    settings, settingsWarnings = Settings.parse(src, {
+        tooLarge = tooLarge,
+        readError = readError,
+        safeMode = crashedLastBoot,
+    })
     for i = 1, #settingsWarnings do
         storage.append(LOG_PATH, "[boot] " .. settingsWarnings[i] .. "\n", storage.LOG_MAX)
     end
+    diagnostics.attach {
+        settings = settings,
+        settingsSummary = function() return Settings.summary(settings) end,
+    }
 end
 
 local function saveSettings()
-    local ok, data = pcall(textutils.serialise, settings)
-    if not ok or type(data) ~= "string" then return false end
-    return storage.write(SETTINGS_PATH, data .. "\n", { backup = true })
+    local data = Settings.serialise(settings)
+    if not data then return false end
+    return storage.write(SETTINGS_PATH, data, { backup = true })
 end
 
 ----------------------------------------------------------------------
@@ -211,6 +169,14 @@ local font = loadModule("core/font.lua")
 local gfx = loadModule("core/gfx.lua")
 gfx.attach(font)
 gfx.init()
+
+do
+    local versionText = storage.read(path("version"), 64)
+    diagnostics.attach {
+        gfx = gfx,
+        version = versionText and (versionText:gsub("%s+$", "")) or "unknown",
+    }
+end
 
 -- The splash needs a palette, and the desktop needs one either way.
 -- Installing it here also means the first visible frame is already in
@@ -295,6 +261,12 @@ local function applySettings()
     local ok2, err2 = pcall(desktop.rebuild)
     if not ok2 then logFault("desktop.rebuild", err2) end
     wm.invalidateSurfaces()
+    -- The palette changed: every cached surface is still correct (it holds
+    -- palette indices), but the terminal may have resolved the old colours
+    -- already. Forget the sent-frame cache so the next frame uploads the
+    -- whole screen with the new palette instead of leaving some rows on
+    -- the previous theme.
+    gfx.invalidate()
     state.onSettingsChanged = nil
     wm.dirty = true
     if notify then notify.tick() end
@@ -396,7 +368,9 @@ local function boot()
         update = update,
         notify = notify,
         clipboard = clipboard,
+        diagnostics = diagnostics,
     }
+    wm.onFault = function(where, err) logFault(where, err) end
     if wm.configure then wm.configure(settings) end
 
     if notify then
@@ -443,6 +417,7 @@ local function boot()
         safeMode = crashedLastBoot,
         notify = notify,
         clipboard = clipboard,
+        diagnostics = diagnostics,
     }
 
     -- The global term redirect follows the focused window: consoles own
@@ -461,6 +436,7 @@ local function boot()
     pcall(loading.step, "Drawing desktop", 0.98)
     wm.render()
     pcall(loading.finish)
+    diagnostics.booted()
 
     -- The first frame reached the screen: this boot is no longer suspect.
     storage.delete(BOOT_MARKER)
@@ -490,7 +466,8 @@ local function boot()
             state = state, gfx = gfx, theme = theme, native = native,
             fabric = fabric, programs = programs, loading = loading,
             storage = storage, picture = picture, image = image,
-            notify = notify, clipboard = clipboard,
+            notify = notify, clipboard = clipboard, diagnostics = diagnostics,
+            settingsModule = Settings,
         }
     end
 
@@ -522,9 +499,12 @@ local function boot()
         renderFaults = renderFaults + 1
         if renderFaults == 5 then
             -- Last-resort recovery: known-good palette and wallpaper.
+            diagnostics.note("render", "known-good palette and wallpaper restored")
             pcall(theme.install, DEFAULTS.theme, DEFAULTS.accentColour,
                 DEFAULTS.wallpaperColour)
             pcall(desktop.rebuild)
+            pcall(wm.invalidateSurfaces)
+            pcall(gfx.invalidate)
             pcall(gfx.resetClip)
         end
         return false
@@ -601,8 +581,7 @@ end
 
 local ok, err = pcall(boot)
 if not ok then
-    storage.append(LOG_PATH, "[" .. tostring(os.time()) .. "] boot: "
-        .. tostring(err):gsub("[\r\n]+", " ") .. "\n", storage.LOG_MAX)
+    logFault("boot", err)
     _CCWIN_RUNNING = nil
     pcall(function()
         if term.current() ~= native then term.redirect(native) end

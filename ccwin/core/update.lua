@@ -165,6 +165,9 @@ function update.clean(base)
 end
 
 function update.writeJournal(base, entries)
+    if type(entries) ~= "table" or #entries == 0 then
+        return false, "empty journal"
+    end
     local lines = { MARKER }
     for _, e in ipairs(entries) do
         if not validDst(e.dst) then return false, "bad destination " .. tostring(e.dst) end
@@ -173,18 +176,33 @@ function update.writeJournal(base, entries)
     return writeAll(base .. "/.update/journal", table.concat(lines, "\n") .. "\n")
 end
 
---- Destinations recorded in a journal, or nil when there is no journal.
-function update.readJournal(base)
-    local data = readAll(base .. "/.update/journal")
-    if not data then return nil end
+--- Parse journal bytes. A missing marker, an empty list or any unsafe line
+-- is a corrupt journal: nil plus the reason, never a partial list. Recovery
+-- then restores the whole backup tree rather than guessing.
+function update.parseJournal(data)
+    if type(data) ~= "string" or data == "" then return nil, "empty journal" end
+    if #data > 65536 then return nil, "journal too long" end
     local line1, rest = data:match("^([^\r\n]*)\r?\n(.*)$")
-    if line1 ~= MARKER then return {} end
+    if line1 ~= MARKER then return nil, "bad journal marker" end
     local list = {}
     for line in (rest or ""):gmatch("[^\r\n]+") do
         local dst = line:match("^%s*(.-)%s*$")
-        if validDst(dst) then list[#list + 1] = dst end
+        if dst ~= "" then
+            if not validDst(dst) then return nil, "bad journal destination" end
+            list[#list + 1] = dst
+            if #list > 1000 then return nil, "journal too long" end
+        end
     end
+    if #list == 0 then return nil, "empty journal" end
     return list
+end
+
+--- Destinations recorded in a journal; nil plus a reason when absent or
+-- corrupt. Callers must treat the corrupt case as "restore everything".
+function update.readJournal(base)
+    local data = readAll(base .. "/.update/journal")
+    if not data then return nil, "missing" end
+    return update.parseJournal(data)
 end
 
 --- Undo the destinations in `list`. Files already committed get their
@@ -257,12 +275,52 @@ function update.commit(base, entries)
     return true
 end
 
+--- Put every file under .update/old back. This is the last line of defence
+-- for a journal that was torn, truncated or written by a broken build: we
+-- may not know the intended order, but the old tree is always safe.
+function update.recoverAll(base)
+    local root = base .. "/.update/old"
+    local restored, seen = 0, 0
+    local function walk(dir, rel)
+        if not isDir(dir) then return end
+        local ok, names = pcall(fs.list, dir)
+        if not ok or type(names) ~= "table" then return end
+        for _, name in ipairs(names) do
+            if seen < 5000 then
+                seen = seen + 1
+                local p = dir .. "/" .. name
+                local child = rel == "" and name or (rel .. "/" .. name)
+                if isDir(p) then
+                    walk(p, child)
+                elseif name:sub(-4) ~= ".new" then
+                    local dst = (child == "startup.lua") and "/startup.lua"
+                        or ("/ccwin/" .. child)
+                    if validDst(dst) then
+                        if exists(dst) then pcall(fs.delete, dst) end
+                        if moveFile(p, dst) then restored = restored + 1 end
+                    end
+                end
+            end
+        end
+    end
+    walk(root, "")
+    return restored
+end
+
 --- Called from startup.lua before main.lua. A journal means a commit was in
--- flight: put the old files back. Without one, only stale staging remains.
+-- flight: put the old files back. A corrupt journal restores the whole
+-- backup tree; without a journal, only stale staging remains.
 function update.recover(base)
-    local list = update.readJournal(base)
+    local list, why = update.readJournal(base)
     if list then
-        return update.rollback(base, list), true
+        local restored = update.rollback(base, list)
+        update.remove(base .. "/.update")
+        return restored, true
+    end
+    if why ~= "missing" then
+        local restored = update.recoverAll(base)
+        update.remove(base .. "/.update")
+        return restored, true
     end
     update.clean(base)
     return 0, false

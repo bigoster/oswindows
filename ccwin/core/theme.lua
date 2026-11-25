@@ -176,43 +176,56 @@ function theme.install(mode, accentHex, solidHex)
     -- global `term` redirect, and its palette entry points are CC colour
     -- bits rather than raw mode-2 indices.
     local t = (term.native and term.native()) or term
-    for index, hex in pairs(PAL_COMMON) do
-        t.setPaletteColor(index, hex)
+    -- One change notification for the whole palette, not one per slot.
+    -- Freezing also stops a client from resolving the screen against a
+    -- half-installed palette between two setPaletteColor calls, which is
+    -- what made a theme switch occasionally look like a patchwork of both
+    -- themes. Unfreezing always happens, even when an entry is rejected.
+    local froze = false
+    if type(t.setFrozen) == "function" then
+        froze = pcall(t.setFrozen, true)
     end
-    for index, hex in pairs(custom) do
-        t.setPaletteColor(index, hex)
-    end
-    -- Paint palette: 12 hues x 3 shades plus 12 greys.
-    local i = C.paintFirst
-    for step = 0, 11 do
-        local v = 0.62
-        for _, s in ipairs { 0.95, 0.62, 0.34 } do
-            local r, g, b = hsv(step * 30, s, v)
-            t.setPaletteColor(i, r, g, b)
-            i = i + 1
-            v = v + 0.16
+    local ok, err = pcall(function()
+        for index, hex in pairs(PAL_COMMON) do
+            t.setPaletteColor(index, hex)
         end
-    end
-    for step = 0, 11 do
-        local v = 1 - step / 11
-        t.setPaletteColor(i, v, v, v)
-        i = i + 1
-    end
+        for index, hex in pairs(custom) do
+            t.setPaletteColor(index, hex)
+        end
+        -- Paint palette: 12 hues x 3 shades plus 12 greys.
+        local i = C.paintFirst
+        for step = 0, 11 do
+            local v = 0.62
+            for _, s in ipairs { 0.95, 0.62, 0.34 } do
+                local r, g, b = hsv(step * 30, s, v)
+                t.setPaletteColor(i, r, g, b)
+                i = i + 1
+                v = v + 0.16
+            end
+        end
+        for step = 0, 11 do
+            local v = 1 - step / 11
+            t.setPaletteColor(i, v, v, v)
+            i = i + 1
+        end
 
-    -- The user's accent replaces the built-in blue family; without a
-    -- valid setting the defaults installed above simply stay.
-    local accent = theme.fromHex(accentHex)
-    if accent then
-        t.setPaletteColor(C.accent, accent)
-        t.setPaletteColor(C.accentDark, mix(accent, 0x000000, 0.30))
-        t.setPaletteColor(C.accentLight, mix(accent, 0xFFFFFF, 0.35))
-        t.setPaletteColor(C.accentFaint,
-            mode ~= "light" and mix(accent, 0x000000, 0.78)
-            or mix(accent, 0xFFFFFF, 0.86))
-    end
-    -- The solid wallpaper always renders from its own slot, so any hex
-    -- colour can be shown without touching the rest of the palette.
-    t.setPaletteColor(C.wpCustom, theme.fromHex(solidHex) or 0x3A6EA5)
+        -- The user's accent replaces the built-in blue family; without a
+        -- valid setting the defaults installed above simply stay.
+        local accent = theme.fromHex(accentHex)
+        if accent then
+            t.setPaletteColor(C.accent, accent)
+            t.setPaletteColor(C.accentDark, mix(accent, 0x000000, 0.30))
+            t.setPaletteColor(C.accentLight, mix(accent, 0xFFFFFF, 0.35))
+            t.setPaletteColor(C.accentFaint,
+                mode ~= "light" and mix(accent, 0x000000, 0.78)
+                or mix(accent, 0xFFFFFF, 0.86))
+        end
+        -- The solid wallpaper always renders from its own slot, so any hex
+        -- colour can be shown without touching the rest of the palette.
+        t.setPaletteColor(C.wpCustom, theme.fromHex(solidHex) or 0x3A6EA5)
+    end)
+    if froze then pcall(t.setFrozen, false) end
+    if not ok then error(err, 0) end
 end
 
 --- The 48 palette indices of the paint tool's colour box.
